@@ -37,10 +37,10 @@ object GtfsDatabaseSeeder {
 
     val INITIAL_ROUTES = listOf(
         GtfsRoute("F", "F", "Fébus", "F18700", "121212"),
-        GtfsRoute("T1", "T1", "Chronobus T1", "E30613", "FFFFFF"),
-        GtfsRoute("T2", "T2", "Chronobus T2", "00943C", "FFFFFF"),
-        GtfsRoute("T3", "T3", "Chronobus T3", "4A5DA8", "FFFFFF"),
-        GtfsRoute("T4", "T4", "Chronobus T4", "FFCC00", "121212"),
+        GtfsRoute("T1", "T1", "Temporis T1", "E30613", "FFFFFF"),
+        GtfsRoute("T2", "T2", "Temporis T2", "00943C", "FFFFFF"),
+        GtfsRoute("T3", "T3", "Temporis T3", "4A5DA8", "FFFFFF"),
+        GtfsRoute("T4", "T4", "Temporis T4", "FFCC00", "121212"),
         GtfsRoute("5", "5", "Ligne 5", "F193BD", "FFFFFF"),
         GtfsRoute("6", "6", "Ligne 6", "009BD9", "FFFFFF"),
         GtfsRoute("7", "7", "Ligne 7", "CF007F", "FFFFFF"),

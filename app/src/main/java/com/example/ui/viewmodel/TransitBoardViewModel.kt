@@ -1613,12 +1613,13 @@ class TransitBoardViewModel(
         githubRepo: String,
         githubTag: String
     ) {
+        val lockedGithubRepo = com.example.data.local.PreferencesManager.DEFAULT_GITHUB_REPO
         preferencesManager?.apply {
             saveWebMonitoringUrl(webUrl)
             saveGtfsZipUrl(gtfsUrl)
             saveSiriSoapUrl(siriUrl)
             saveQueryTypeParam(queryParam)
-            saveGithubRepo(githubRepo)
+            saveGithubRepo(lockedGithubRepo)
             saveGithubTag(githubTag)
         }
         repository.webScraperService.customBaseUrl = webUrl
@@ -1631,7 +1632,7 @@ class TransitBoardViewModel(
                 gtfsZipUrl = gtfsUrl,
                 siriSoapUrl = siriUrl,
                 queryTypeParam = queryParam,
-                githubRepo = githubRepo,
+                githubRepo = lockedGithubRepo,
                 githubTag = githubTag,
                 syncSuccessMessage = "Paramètres avancés sauvegardés"
             )

@@ -3,11 +3,17 @@ package com.example
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.os.Looper
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.IdelisDatabase
 import com.example.data.local.OpenDataCacheManager
@@ -528,5 +534,108 @@ class ResilienceAndErrorHandlingTest {
         composeTestRule.onNodeWithTag("route_stops_error").assertIsDisplayed()
         composeTestRule.onNodeWithTag("retry_route_stops_button").performClick()
         assertTrue(retried)
+    }
+
+    @Test
+    fun `RouteStopsRepository formats T-lines as Temporis instead of Chronobus`() {
+        val repo = com.example.data.repository.RouteStopsRepository()
+        val depT1 = com.example.data.model.DepartureComparison(
+            id = "t1_1",
+            lineRef = "T1",
+            lineName = "Ligne T1",
+            destinationName = "PAU Cité Multimédia",
+            routeColorHex = "0288D1",
+            routeTextColorHex = "FFFFFF",
+            aimedDepartureTimeFormatted = "10:15",
+            expectedDepartureTimeFormatted = "10:15",
+            delayMinutes = 0,
+            status = com.example.data.model.DepartureStatus.ON_TIME,
+            isRealTime = true,
+            minutesUntilDeparture = 4,
+            comparisonLabel = "À l'heure"
+        )
+        val detail = repo.getRouteDetail(depT1, currentStopName = "Pôle Bosquet")
+        assertEquals("Temporis T1", detail.lineLabel)
+        assertTrue(detail.stops.isNotEmpty())
+    }
+
+    @Test
+    fun `RouteStopsModal search toggle, close button, and list scrolling all work`() {
+        var dismissed = false
+        val stops = (1..25).map { idx ->
+            com.example.data.model.RouteStopItem(
+                stopName = "Arrêt Test $idx",
+                canonicalName = "Arrêt Test $idx",
+                sequenceIndex = idx,
+                isTerminus = (idx == 25),
+                isStart = (idx == 1),
+                isCurrentStop = (idx == 2)
+            )
+        }.asReversed()
+
+        val detail = RouteLineDetail(
+            lineCode = "T1",
+            lineLabel = "Temporis T1",
+            routeLongName = "Ligne T1",
+            colorHex = "0288D1",
+            textColorHex = "FFFFFF",
+            availableDirections = listOf("Arrêt Test 25"),
+            selectedDirection = "Arrêt Test 25",
+            terminusName = "Arrêt Test 25",
+            startName = "Arrêt Test 1",
+            totalStopsCount = stops.size,
+            stops = stops,
+            isTerminusAtTop = true,
+            isLoadingStops = false
+        )
+
+        var backgroundClicked = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { backgroundClicked = true }
+                    )
+                    RouteStopsModal(
+                        routeDetail = detail,
+                        currentStopName = "Arrêt Test 2",
+                        onDismissRequest = { dismissed = true }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Temporis T1").assertIsDisplayed()
+
+        // 1. Le bouton Recherche déplie le champ et filtre les arrêts
+        composeTestRule.onNodeWithTag("toggle_search_stop_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("search_stop_in_route_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("toggle_search_stop_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 2. Le glissement (scroll) de la liste fonctionne et atteint le début de ligne
+        composeTestRule.onNodeWithTag("route_stops_list")
+            .performTouchInput {
+                swipeUp()
+                swipeUp()
+                swipeUp()
+            }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Arrêt Test 1").assertIsDisplayed()
+
+        // 3. Le bouton Fermer fonctionne même avec un léger mouvement tactile
+        composeTestRule.onNodeWithTag("close_route_stops_button")
+            .performTouchInput {
+                down(center)
+                moveBy(androidx.compose.ui.geometry.Offset(2f, 2f))
+                up()
+            }
+        composeTestRule.waitForIdle()
+        assertTrue(dismissed)
+        org.junit.Assert.assertFalse(backgroundClicked)
     }
 }

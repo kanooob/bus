@@ -369,18 +369,11 @@ class PreferencesManager(context: Context) {
             .apply()
     }
 
-    // Gestion GitHub
-    fun getGithubRepo(): String {
-        val saved = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO) ?: DEFAULT_GITHUB_REPO
-        return if (saved.contains("galaxie-bus/galaxie-bus", ignoreCase = true) || saved.isBlank()) {
-            DEFAULT_GITHUB_REPO
-        } else {
-            saved
-        }
-    }
+    // Gestion GitHub (URL officielle verrouillée)
+    fun getGithubRepo(): String = DEFAULT_GITHUB_REPO
 
     fun saveGithubRepo(repo: String) {
-        prefs.edit().putString(KEY_GITHUB_REPO, repo.trim()).apply()
+        prefs.edit().putString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO).apply()
     }
 
     fun getGithubTag(): String = prefs.getString(KEY_GITHUB_TAG, DEFAULT_GITHUB_TAG) ?: DEFAULT_GITHUB_TAG

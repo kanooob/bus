@@ -584,6 +584,7 @@ class IdelisRepository(
             val clean = upper
                 .removePrefix("LIGNE ")
                 .removePrefix("CHRONOBUS ")
+                .removePrefix("TEMPORIS ")
                 .trim()
             val candidates = buildList {
                 add(upper)

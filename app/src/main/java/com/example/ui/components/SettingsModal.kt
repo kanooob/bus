@@ -1055,7 +1055,7 @@ fun SettingsModal(
                                                     icon = Icons.Default.Info,
                                                     title = "À propos",
                                                     currentValue = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                                    supportingNote = githubRepo.ifBlank { PreferencesManager.DEFAULT_GITHUB_REPO },
+                                                    supportingNote = PreferencesManager.DEFAULT_GITHUB_REPO,
                                                     onClick = { activeDialog = ActiveSettingsDialog.ABOUT },
                                                     testTag = "setting_about_row"
                                                 )
@@ -1680,7 +1680,7 @@ fun SettingsModal(
         }
 
         ActiveSettingsDialog.ABOUT -> {
-            val effectiveRepo = githubRepo.ifBlank { PreferencesManager.DEFAULT_GITHUB_REPO }
+            val effectiveRepo = PreferencesManager.DEFAULT_GITHUB_REPO
             AlertDialog(
                 onDismissRequest = { activeDialog = null },
                 title = {
@@ -1915,7 +1915,7 @@ fun SettingsModal(
             var editGtfsUrl by remember(gtfsZipUrl) { mutableStateOf(gtfsZipUrl) }
             var editSiriUrl by remember(siriSoapUrl) { mutableStateOf(siriSoapUrl) }
             var editQueryParam by remember(queryTypeParam) { mutableStateOf(queryTypeParam) }
-            var editGithubRepo by remember(githubRepo) { mutableStateOf(githubRepo) }
+            val fixedGithubRepo = PreferencesManager.DEFAULT_GITHUB_REPO
             var editGithubTag by remember(githubTag) { mutableStateOf(githubTag) }
 
             AlertDialog(
@@ -1979,9 +1979,12 @@ fun SettingsModal(
                         )
 
                         OutlinedTextField(
-                            value = editGithubRepo,
-                            onValueChange = { editGithubRepo = it },
-                            label = { Text("Dépôt GitHub") },
+                            value = fixedGithubRepo,
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = false,
+                            label = { Text("Dépôt GitHub (verrouillé)") },
+                            supportingText = { Text("URL officielle non modifiable") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("input_github_repo"),
                             shape = RoundedCornerShape(10.dp),
@@ -2028,7 +2031,7 @@ fun SettingsModal(
                                 editGtfsUrl,
                                 editSiriUrl,
                                 editQueryParam,
-                                editGithubRepo,
+                                fixedGithubRepo,
                                 editGithubTag
                             )
                             activeDialog = null

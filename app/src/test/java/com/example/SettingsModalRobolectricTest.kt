@@ -5,12 +5,14 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.example.data.model.AppUpdateCheckFrequency
 import com.example.data.model.GtfsSyncFrequency
@@ -327,5 +329,66 @@ class SettingsModalRobolectricTest {
             "La bulle de période doit s'adapter au texte au lieu de prendre toute la largeur (${periodBounds.width} vs ${dialogBounds.width})",
             periodBounds.width < dialogBounds.width * 0.8f
         )
+    }
+
+    @Test
+    fun `github repo url is locked in network settings dialog and PreferencesManager`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.local.PreferencesManager(context)
+        prefs.saveGithubRepo("https://github.com/custom/fork")
+        assertEquals(com.example.data.local.PreferencesManager.DEFAULT_GITHUB_REPO, prefs.getGithubRepo())
+
+        val importRes = prefs.importBackupJson(
+            """{"settings":{"githubRepo":"https://github.com/evil/repo","githubTag":"v9.9.9"},"favoriteStopIds":[]}"""
+        )
+        org.junit.Assert.assertTrue(importRes.isSuccess)
+        assertEquals(com.example.data.local.PreferencesManager.DEFAULT_GITHUB_REPO, prefs.getGithubRepo())
+
+        var savedGithubRepo: String? = null
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                SettingsModal(
+                    isDarkTheme = false,
+                    themeMode = ThemeMode.SYSTEM,
+                    onSelectThemeMode = {},
+                    primaryColorMode = PrimaryColorMode.APP_DEFAULT,
+                    onSelectPrimaryColorMode = {},
+                    inAppRefreshFrequency = InAppRefreshFrequency.EVERY_1_MIN,
+                    onSelectInAppRefreshFrequency = {},
+                    widgetRefreshFrequency = WidgetRefreshFrequency.EVERY_15_MIN,
+                    onSelectWidgetRefreshFrequency = {},
+                    widgetLocationFrequency = WidgetLocationFrequency.EVERY_15_MIN,
+                    onSelectWidgetLocationFrequency = {},
+                    gtfsSyncFrequency = GtfsSyncFrequency.DAILY_ON_OPEN,
+                    onSelectGtfsSyncFrequency = {},
+                    appUpdateCheckFrequency = AppUpdateCheckFrequency.DAILY_ON_OPEN,
+                    onSelectAppUpdateCheckFrequency = {},
+                    updateNetworkMode = UpdateNetworkMode.WIFI_AND_CELLULAR,
+                    onSelectUpdateNetworkMode = {},
+                    githubRepo = "https://github.com/custom/override",
+                    onSaveAdvancedSettings = { _, _, _, _, ghRepo, _ ->
+                        savedGithubRepo = ghRepo
+                    },
+                    onDismissRequest = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_categories_menu")
+            .performScrollToNode(hasTestTag("settings_category_advanced"))
+        composeTestRule.onNodeWithTag("settings_category_advanced").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("setting_network_api_row").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("input_github_repo").performScrollTo()
+        composeTestRule.onNodeWithTag("input_github_repo").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_github_repo").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("save_settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.data.local.PreferencesManager.DEFAULT_GITHUB_REPO, savedGithubRepo)
     }
 }

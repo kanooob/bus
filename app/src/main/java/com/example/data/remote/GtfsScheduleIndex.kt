@@ -223,6 +223,9 @@ object GtfsScheduleIndex {
             .removePrefix("CHRONOBUS ")
             .removePrefix("CHRONOBUS_")
             .removePrefix("CHRONOBUS-")
+            .removePrefix("TEMPORIS ")
+            .removePrefix("TEMPORIS_")
+            .removePrefix("TEMPORIS-")
             .removePrefix("PICTO ")
             .removePrefix("PICTO_")
             .removePrefix("PICTO-")
@@ -500,9 +503,9 @@ object GtfsScheduleIndex {
 
             val rawShort = routesMap[trip.routeId]?.shortName ?: trip.routeId
             val aliases = buildLineCodeAliases(rawShort)
-            val lineKey = aliases.firstOrNull { !it.startsWith("LIGNE") && !it.startsWith("CHRONOBUS") }
-                ?: aliases.firstOrNull()
-                ?: continue
+            val lineKey = aliases.firstOrNull {
+                !it.startsWith("LIGNE") && !it.startsWith("CHRONOBUS") && !it.startsWith("TEMPORIS")
+            } ?: aliases.firstOrNull() ?: continue
             rawRouteIdsByLine.getOrPut(lineKey) { HashSet() }.add(trip.routeId)
 
             val rawHead = trip.headsign.trim()

@@ -1227,7 +1227,7 @@ class IdelisWebScraperService(
 
     private fun extractLineRef(alt: String, src: String?, fallbackText: String): String {
         // Ex: "Ligne F" -> "F", "Ligne T10" -> "T10"
-        val altMatch = Regex("""(?:Ligne|Chronobus)\s+([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(alt)
+        val altMatch = Regex("""(?:Ligne|Temporis|Chronobus)\s+([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(alt)
         if (altMatch != null) {
             return altMatch.groupValues[1].uppercase(Locale.ROOT)
         }

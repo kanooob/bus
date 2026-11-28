@@ -314,6 +314,7 @@ class IdelisExploreService(
                     val cleanCode = upperRaw
                         .removePrefix("LIGNE ")
                         .removePrefix("CHRONOBUS ")
+                        .removePrefix("TEMPORIS ")
                         .trim()
                     iconsMap[upperRaw] = iconUrl
                     if (cleanCode.isNotBlank()) {
@@ -377,8 +378,8 @@ class IdelisExploreService(
             listOf(
                 BusVehicle("BUS-H2-101", "F", "Fébus", "Gare de Pau", "Van Hool A330 FC Bus BHNS", "Hydrogène (Zéro émission)", delayMinutes = 1, speedKmh = 28, lastStopPassed = "Université"),
                 BusVehicle("BUS-H2-102", "F", "Fébus", "Hôpital François Mitterrand", "Van Hool A330 FC Bus BHNS", "Hydrogène (Zéro émission)", delayMinutes = 0, speedKmh = 34, lastStopPassed = "Pôle Bosquet"),
-                BusVehicle("BUS-T1-205", "T1", "Chronobus T1", "PAU Cité Multimédia", "Heuliez GX 437 Articulé", "Hybride Électrique", delayMinutes = 1, speedKmh = 31, lastStopPassed = "Mairie de Billère"),
-                BusVehicle("BUS-T2-310", "T2", "Chronobus T2", "PAU Stades du Hameau", "Iveco Urbanway 12", "Hybride Gaz Naturel", delayMinutes = 0, speedKmh = 26, lastStopPassed = "Place d'Espagne")
+                BusVehicle("BUS-T1-205", "T1", "Temporis T1", "PAU Cité Multimédia", "Heuliez GX 437 Articulé", "Hybride Électrique", delayMinutes = 1, speedKmh = 31, lastStopPassed = "Mairie de Billère"),
+                BusVehicle("BUS-T2-310", "T2", "Temporis T2", "PAU Stades du Hameau", "Iveco Urbanway 12", "Hybride Gaz Naturel", delayMinutes = 0, speedKmh = 26, lastStopPassed = "Place d'Espagne")
             )
         )
     }

@@ -272,8 +272,10 @@ class RouteStopsRepository(
         val formattedLineLabel = when {
             cleanLineCode.equals("F", ignoreCase = true) -> "Fébus"
             cleanLineCode.equals("COXI", ignoreCase = true) -> "Coxitis"
-            cleanLineCode.startsWith("T", ignoreCase = true) && cleanLineCode.drop(1).all { it.isDigit() } ->
-                "Chronobus $cleanLineCode"
+            cleanLineCode.startsWith("T", ignoreCase = true) &&
+                cleanLineCode.length > 1 &&
+                cleanLineCode.drop(1).all { it.isDigit() } ->
+                "Temporis $cleanLineCode"
             cleanLineCode.startsWith("Ligne", ignoreCase = true) -> cleanLineCode
             cleanLineCode.isNotBlank() -> "Ligne $cleanLineCode"
             else -> departure.lineName.ifBlank { "Ligne de bus" }
@@ -326,10 +328,14 @@ class RouteStopsRepository(
             itemsInTravelOrder
         }
 
+        val sanitizedLineName = departure.lineName
+            .replace(Regex("""(?i)\bchronobus\s+(T\d+)\b"""), "Temporis $1")
+            .ifBlank { formattedLineLabel }
+
         return RouteLineDetail(
             lineCode = cleanLineCode,
             lineLabel = formattedLineLabel,
-            routeLongName = departure.lineName.ifBlank { formattedLineLabel },
+            routeLongName = sanitizedLineName,
             colorHex = departure.routeColorHex,
             textColorHex = departure.routeTextColorHex,
             iconUrl = departure.iconUrl,
@@ -671,6 +677,9 @@ class RouteStopsRepository(
             .removePrefix("CHRONOBUS ")
             .removePrefix("CHRONOBUS_")
             .removePrefix("CHRONOBUS-")
+            .removePrefix("TEMPORIS ")
+            .removePrefix("TEMPORIS_")
+            .removePrefix("TEMPORIS-")
             .removePrefix("PICTO ")
             .removePrefix("PICTO_")
             .removePrefix("PICTO-")
