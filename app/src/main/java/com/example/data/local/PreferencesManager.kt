@@ -69,7 +69,7 @@ class PreferencesManager(context: Context) {
 
         // Compteur d'utilisateurs (statistiques quotidiennes)
         private const val KEY_USAGE_STATS_ENABLED = "usage_stats_enabled"
-        private const val KEY_LAST_USAGE_STATS_PING_DATE = "last_usage_stats_ping_date"
+        private const val KEY_LAST_USAGE_STATS_PING_DATE = "last_usage_stats_post_ping_date"
 
         // Cache des notes de version de la version installée
         private const val KEY_CURRENT_VERSION_RELEASE_VER = "current_version_release_ver"

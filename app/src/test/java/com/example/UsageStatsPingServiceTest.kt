@@ -41,13 +41,14 @@ class UsageStatsPingServiceTest {
     }
 
     @Test
-    fun `ping sends once per day when enabled and skips subsequent launches same day`() = runBlocking {
-        val requestedUrls = mutableListOf<String>()
+    fun `ping sends POST once per day when enabled and skips subsequent launches same day`() = runBlocking {
+        val requestedCalls = mutableListOf<Pair<String, String>>()
         val mockClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                requestedUrls.add(chain.request().url.toString())
+                val req = chain.request()
+                requestedCalls.add(req.method to req.url.toString())
                 Response.Builder()
-                    .request(chain.request())
+                    .request(req)
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
@@ -62,31 +63,33 @@ class UsageStatsPingServiceTest {
             preferencesManager = prefs,
             delayMs = 0L,
             todayProvider = { "2026-11-14" },
-            appVersion = "2.1.1",
+            appVersion = "2.1.2",
             androidVersion = "14"
         )
-        assertEquals(1, requestedUrls.size)
-        assertEquals("https://stats.galaxie.workers.dev/ping?app_v=2.1.1&os_v=14", requestedUrls[0])
+        assertEquals(1, requestedCalls.size)
+        assertEquals("POST", requestedCalls[0].first)
+        assertEquals("https://stats.galaxie.workers.dev/ping?app_v=2.1.2&os_v=14", requestedCalls[0].second)
 
         // Deuxième ouverture le même jour -> pas de requête
         service.pingIfDue(
             preferencesManager = prefs,
             delayMs = 0L,
             todayProvider = { "2026-11-14" },
-            appVersion = "2.1.1",
+            appVersion = "2.1.2",
             androidVersion = "14"
         )
-        assertEquals(1, requestedUrls.size)
+        assertEquals(1, requestedCalls.size)
 
-        // Jour suivant -> 1 nouvelle requête
+        // Jour suivant -> 1 nouvelle requête POST
         service.pingIfDue(
             preferencesManager = prefs,
             delayMs = 0L,
             todayProvider = { "2026-11-15" },
-            appVersion = "2.1.1",
+            appVersion = "2.1.2",
             androidVersion = "14"
         )
-        assertEquals(2, requestedUrls.size)
+        assertEquals(2, requestedCalls.size)
+        assertEquals("POST", requestedCalls[1].first)
     }
 
     @Test

@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,7 +80,7 @@ class UsageStatsPingService(
             try {
                 val request = Request.Builder()
                     .url(url)
-                    .get()
+                    .post(ByteArray(0).toRequestBody(null))
                     .build()
                 client.newCall(request).execute().use { _ ->
                     // Silencieux quel que soit le code de retour

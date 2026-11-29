@@ -1391,6 +1391,10 @@ class TransitBoardViewModel(
                 refreshDepartures(isManual = false, forceRefresh = true)
             }
         }
+
+        if (usageStatsPingJob?.isActive != true) {
+            sendDailyUsageStatsPingOnLaunch()
+        }
     }
 
     fun dismissDeparturesError() {
