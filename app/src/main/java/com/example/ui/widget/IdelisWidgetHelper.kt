@@ -338,4 +338,57 @@ object IdelisWidgetHelper {
             else -> "Prévu à $timeStr • À l'heure"
         }
     }
+
+    /**
+     * Jeu de départs représentatifs pour les aperçus (épinglage, réglages, sélecteur de widget).
+     */
+    fun samplePreviewDepartures(): List<DepartureComparison> {
+        return listOf(
+            DepartureComparison(
+                id = "preview_f",
+                lineRef = "F",
+                lineName = "Fébus",
+                destinationName = "Gare de Pau",
+                routeColorHex = "F18700",
+                routeTextColorHex = "121212",
+                aimedDepartureTimeFormatted = "14:21",
+                expectedDepartureTimeFormatted = "14:21",
+                delayMinutes = 0,
+                status = com.example.data.model.DepartureStatus.ON_TIME,
+                isRealTime = true,
+                minutesUntilDeparture = 1L,
+                comparisonLabel = "À l'heure"
+            ),
+            DepartureComparison(
+                id = "preview_t1",
+                lineRef = "T1",
+                lineName = "Temporis 1",
+                destinationName = "Cité Multimédia",
+                routeColorHex = "0288D1",
+                routeTextColorHex = "FFFFFF",
+                aimedDepartureTimeFormatted = "14:24",
+                expectedDepartureTimeFormatted = "14:24",
+                delayMinutes = 0,
+                status = com.example.data.model.DepartureStatus.ON_TIME,
+                isRealTime = true,
+                minutesUntilDeparture = 4L,
+                comparisonLabel = "À l'heure"
+            ),
+            DepartureComparison(
+                id = "preview_5",
+                lineRef = "5",
+                lineName = "Ligne 5",
+                destinationName = "Mazères-Lezons",
+                routeColorHex = "2E7D32",
+                routeTextColorHex = "FFFFFF",
+                aimedDepartureTimeFormatted = "14:28",
+                expectedDepartureTimeFormatted = "14:29",
+                delayMinutes = 1,
+                status = com.example.data.model.DepartureStatus.DELAYED,
+                isRealTime = true,
+                minutesUntilDeparture = 9L,
+                comparisonLabel = "14:28 -> 14:29"
+            )
+        )
+    }
 }

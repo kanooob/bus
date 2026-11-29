@@ -13,6 +13,11 @@ import com.example.data.model.DepartureComparison
 import com.example.data.model.DepartureStatus
 import com.example.data.model.GtfsStop
 import com.example.data.model.GtfsTheoreticalDeparture
+import com.example.data.local.OpenDataCacheManager
+import com.example.data.model.AppUpdateCheckFrequency
+import com.example.data.model.TrafficRefreshFrequency
+import com.example.data.remote.GtfsDownloadService
+import com.example.data.remote.GtfsScheduleIndex
 import com.example.data.remote.IdelisExploreService
 import com.example.data.remote.IdelisSiriService
 import com.example.data.remote.IdelisWebScraperService
@@ -60,8 +65,19 @@ class BoardFilterAndFixesRobolectricTest {
     fun `TransitBoardScreen respects ViewModel filteredDepartures while preserving original layout`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("idelis_user_prefs", Context.MODE_PRIVATE).edit().clear().commit()
-        val prefs = PreferencesManager(context)
+        val prefs = PreferencesManager(context).apply {
+            setUsageStatsEnabled(false)
+            saveAppUpdateCheckFrequency(AppUpdateCheckFrequency.NEVER)
+            saveTrafficRefreshFrequency(TrafficRefreshFrequency.NEVER)
+            saveLastGtfsSyncTimestamp(System.currentTimeMillis())
+        }
         val db = IdelisDatabase.getInstance(context)
+        val cacheManager = OpenDataCacheManager(context)
+
+        val prevIcons = IdelisRepository.globalLineIconsMap
+        val prevRoutes = IdelisRepository.globalOfficialRoutesMap
+        val prevStops = IdelisRepository.globalDownloadedStopsCache
+        val prevServings = IdelisRepository.globalServingsByStopName
 
         val scraperClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -90,6 +106,7 @@ class BoardFilterAndFixesRobolectricTest {
             preferencesManager = prefs,
             siriService = IdelisSiriService(okHttpClient = failingSiriClient),
             exploreService = IdelisExploreService(okHttpClient = scraperClient),
+            gtfsDownloadService = GtfsDownloadService(db, scraperClient),
             webScraperService = IdelisWebScraperService(client = scraperClient)
         )
         val viewModel = TransitBoardViewModel(repo, prefs)
@@ -105,7 +122,12 @@ class BoardFilterAndFixesRobolectricTest {
 
             val shadowLooper = shadowOf(Looper.getMainLooper())
             val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline && viewModel.uiState.value.departures.size < 2) {
+            while (
+                System.currentTimeMillis() < deadline &&
+                (viewModel.uiState.value.departures.size < 2 ||
+                    viewModel.uiState.value.isLoading ||
+                    viewModel.uiState.value.isDeparturesLoading)
+            ) {
                 shadowLooper.idleFor(Duration.ofMillis(60))
                 Thread.sleep(20L)
             }
@@ -135,6 +157,15 @@ class BoardFilterAndFixesRobolectricTest {
             composeTestRule.onNodeWithText("Gare de Pau", substring = true).assertExists()
         } finally {
             viewModel.onClearedForTesting()
+            cacheManager.clearAll()
+            GtfsScheduleIndex.resetForTesting()
+            IdelisRepository.globalLineIconsMap = prevIcons
+            IdelisRepository.globalLineIconsUpdatedAtMs = 0L
+            IdelisRepository.globalOfficialRoutesMap = prevRoutes
+            IdelisRepository.globalOfficialRoutesUpdatedAtMs = 0L
+            IdelisRepository.globalDownloadedStopsCache = prevStops
+            IdelisRepository.globalDownloadedStopsUpdatedAtMs = 0L
+            IdelisRepository.globalServingsByStopName = prevServings
         }
     }
 

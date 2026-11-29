@@ -498,6 +498,53 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
             return views
         }
 
+        fun buildPreviewRemoteViews(
+            context: Context,
+            config: WidgetConfig = WidgetConfig(appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID),
+            departures: List<DepartureComparison> = IdelisWidgetHelper.samplePreviewDepartures(),
+            maxRows: Int = 3
+        ): RemoteViews {
+            val prefs = PreferencesManager(context)
+            val palette = resolvePalette(context, config.themeStyle, config.colorMode)
+            val favoriteCount = prefs.getFavoriteStopIds().size
+            val previewStopName = config.stopName
+                .replace("📍", "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("Arrêt le plus proche", ignoreCase = true) }
+                ?: GtfsDatabaseSeeder.INITIAL_STOPS.first().stopName
+            val filtered = filterDeparturesForConfig(departures, config.filteredLines)
+                .ifEmpty { departures }
+                .take(maxRows.coerceAtLeast(1))
+            val sortedFilterLines = IdelisWidgetPreferences.sortLinesNaturally(config.filteredLines)
+            val filterBadge = if (sortedFilterLines.isNotEmpty()) {
+                " • ${sortedFilterLines.take(3).joinToString(",")}"
+            } else {
+                ""
+            }
+            val safeWidgetId = if (config.appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) 0 else config.appWidgetId
+            val badgeBitmaps = buildBadgeMap(context, filtered, allowNetworkOrDiskLoad = false)
+            val openAppIntent = createOpenAppPendingIntent(
+                context = context,
+                appWidgetId = safeWidgetId,
+                stopId = config.stopId,
+                stopName = previewStopName
+            )
+            return buildConfiguredRemoteViews(
+                context = context,
+                appWidgetId = safeWidgetId,
+                config = config,
+                palette = palette,
+                favoriteCount = favoriteCount,
+                displayedStopName = previewStopName,
+                statusText = "Temps réel • Aperçu$filterBadge",
+                emptyText = "Aucun départ prévu actuellement",
+                departures = filtered,
+                badgeBitmaps = badgeBitmaps,
+                openAppPendingIntent = openAppIntent,
+                maxRows = maxRows
+            )
+        }
+
         private fun pushMultiSizeWidgetUpdate(
             context: Context,
             appWidgetManager: AppWidgetManager,

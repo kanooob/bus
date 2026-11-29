@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +21,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +71,8 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Update
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Wifi
@@ -79,6 +83,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1093,6 +1099,37 @@ fun SettingsModal(
                                                 )
                                             }
                                             var pinFeedback by remember { mutableStateOf<String?>(null) }
+                                            var previewThemeStyle by remember {
+                                                mutableStateOf(
+                                                    when (themeMode) {
+                                                        ThemeMode.DARK -> com.example.ui.widget.WidgetThemeStyle.DARK
+                                                        ThemeMode.LIGHT -> com.example.ui.widget.WidgetThemeStyle.LIGHT
+                                                        ThemeMode.SYSTEM -> com.example.ui.widget.WidgetThemeStyle.SYSTEM
+                                                    }
+                                                )
+                                            }
+                                            var expandedPreviewWidgetId by remember { mutableStateOf<Int?>(null) }
+
+                                            val favoriteCount = remember(context) {
+                                                com.example.data.local.PreferencesManager(context).getFavoriteStopIds().size
+                                            }
+                                            val previewColorMode = if (primaryColorMode == PrimaryColorMode.DYNAMIC) {
+                                                com.example.ui.widget.WidgetColorMode.MATERIAL_YOU
+                                            } else {
+                                                com.example.ui.widget.WidgetColorMode.APP_DEFAULT
+                                            }
+                                            val previewConfig = remember(previewThemeStyle, previewColorMode) {
+                                                com.example.ui.widget.WidgetConfig(
+                                                    appWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                                                    stopId = "ID_BOSQUET",
+                                                    stopName = "Pôle Bosquet",
+                                                    themeStyle = previewThemeStyle,
+                                                    colorMode = previewColorMode
+                                                )
+                                            }
+                                            val samplePreviewDepartures = remember {
+                                                com.example.ui.widget.IdelisWidgetHelper.samplePreviewDepartures()
+                                            }
 
                                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                                 SettingsSectionGroup(
@@ -1110,6 +1147,7 @@ fun SettingsModal(
                                                             text = "Suivez les prochains passages d'un arrêt ou de l'arrêt le plus proche directement depuis l'écran d'accueil.",
                                                             style = MaterialTheme.typography.bodySmall.copy(color = mutedColor)
                                                         )
+
                                                         Button(
                                                             onClick = {
                                                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1119,7 +1157,19 @@ fun SettingsModal(
                                                                         com.example.ui.widget.IdelisAppWidgetProvider::class.java
                                                                     )
                                                                     if (mgr.isRequestPinAppWidgetSupported) {
-                                                                        val requested = mgr.requestPinAppWidget(provider, null, null)
+                                                                        val previewViews = com.example.ui.widget.IdelisAppWidgetProvider
+                                                                            .buildPreviewRemoteViews(
+                                                                                context = context,
+                                                                                config = previewConfig,
+                                                                                departures = samplePreviewDepartures
+                                                                            )
+                                                                        val extras = Bundle().apply {
+                                                                            putParcelable(
+                                                                                android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PREVIEW,
+                                                                                previewViews
+                                                                            )
+                                                                        }
+                                                                        val requested = mgr.requestPinAppWidget(provider, extras, null)
                                                                         pinFeedback = if (requested) {
                                                                             "Demande d'ajout envoyée au lanceur d'accueil."
                                                                         } else {
@@ -1156,6 +1206,59 @@ fun SettingsModal(
                                                                 )
                                                             )
                                                         }
+
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = "APERÇU DU WIDGET",
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    color = primaryColor,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                            )
+                                                            Text(
+                                                                text = "${previewThemeStyle.shortLabel} • ${previewColorMode.shortLabel}",
+                                                                style = MaterialTheme.typography.labelSmall.copy(color = mutedColor)
+                                                            )
+                                                        }
+
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .horizontalScroll(rememberScrollState()),
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            com.example.ui.widget.WidgetThemeStyle.entries.forEach { style ->
+                                                                FilterChip(
+                                                                    selected = previewThemeStyle == style,
+                                                                    onClick = { previewThemeStyle = style },
+                                                                    label = {
+                                                                        Text(
+                                                                            text = style.shortLabel,
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontWeight = if (previewThemeStyle == style) FontWeight.Bold else FontWeight.Medium
+                                                                        )
+                                                                    },
+                                                                    modifier = Modifier.testTag("settings_widget_preview_theme_${style.name}"),
+                                                                    colors = FilterChipDefaults.filterChipColors(
+                                                                        selectedContainerColor = primaryColor.copy(alpha = 0.18f),
+                                                                        selectedLabelColor = primaryColor
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+
+                                                        com.example.ui.widget.WidgetLivePreviewCard(
+                                                            config = previewConfig,
+                                                            departures = samplePreviewDepartures,
+                                                            favoriteCount = favoriteCount,
+                                                            modifier = Modifier.testTag("settings_widget_preview_card")
+                                                        )
                                                     }
                                                 }
 
@@ -1201,72 +1304,103 @@ fun SettingsModal(
                                                             } else {
                                                                 wConfig.stopName.replace("📍", "").trim()
                                                             }
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .clickable {
-                                                                        val intent = Intent(
-                                                                            context,
-                                                                            com.example.ui.widget.IdelisWidgetConfigureActivity::class.java
-                                                                        ).apply {
-                                                                            putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            val isPreviewExpanded = expandedPreviewWidgetId == id
+
+                                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clickable {
+                                                                            val intent = Intent(
+                                                                                context,
+                                                                                com.example.ui.widget.IdelisWidgetConfigureActivity::class.java
+                                                                            ).apply {
+                                                                                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                            }
+                                                                            context.startActivity(intent)
                                                                         }
-                                                                        context.startActivity(intent)
-                                                                    }
-                                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                                    .testTag("active_widget_row_$id"),
-                                                                verticalAlignment = Alignment.CenterVertically
-                                                            ) {
-                                                                SettingsLeadingIcon(
-                                                                    icon = if (wConfig.isDynamicNearest) Icons.Default.LocationOn else Icons.Default.Widgets,
-                                                                    tint = primaryColor
-                                                                )
-                                                                Spacer(modifier = Modifier.width(12.dp))
-                                                                Column(modifier = Modifier.weight(1f)) {
-                                                                    Text(
-                                                                        text = displayName,
-                                                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                                                            fontWeight = FontWeight.SemiBold,
-                                                                            color = contentColor
-                                                                        ),
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
-                                                                    )
-                                                                    Text(
-                                                                        text = "Thème ${wConfig.themeStyle.shortLabel} • ${wConfig.colorMode.shortLabel} • ${wConfig.densityMode.shortLabel}$filterNote",
-                                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                                            color = primaryColor,
-                                                                            fontWeight = FontWeight.Medium
-                                                                        ),
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
-                                                                    )
-                                                                }
-                                                                IconButton(
-                                                                    onClick = {
-                                                                        val mgr = android.appwidget.AppWidgetManager.getInstance(context)
-                                                                        com.example.ui.widget.IdelisAppWidgetProvider.updateAppWidget(
-                                                                            context = context,
-                                                                            appWidgetManager = mgr,
-                                                                            appWidgetId = id,
-                                                                            postSilentNotification = false,
-                                                                            isManualTap = true
-                                                                        )
-                                                                        pinFeedback = "Actualisation du widget « $displayName » lancée."
-                                                                    }
+                                                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                                        .testTag("active_widget_row_$id"),
+                                                                    verticalAlignment = Alignment.CenterVertically
                                                                 ) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.Refresh,
-                                                                        contentDescription = "Actualiser ce widget",
+                                                                    SettingsLeadingIcon(
+                                                                        icon = if (wConfig.isDynamicNearest) Icons.Default.LocationOn else Icons.Default.Widgets,
                                                                         tint = primaryColor
                                                                     )
+                                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                                    Column(modifier = Modifier.weight(1f)) {
+                                                                        Text(
+                                                                            text = displayName,
+                                                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                                                fontWeight = FontWeight.SemiBold,
+                                                                                color = contentColor
+                                                                            ),
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                        Text(
+                                                                            text = "Thème ${wConfig.themeStyle.shortLabel} • ${wConfig.colorMode.shortLabel} • ${wConfig.densityMode.shortLabel}$filterNote",
+                                                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                                                color = primaryColor,
+                                                                                fontWeight = FontWeight.Medium
+                                                                            ),
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                    }
+                                                                    IconButton(
+                                                                        onClick = {
+                                                                            expandedPreviewWidgetId = if (isPreviewExpanded) null else id
+                                                                        },
+                                                                        modifier = Modifier.testTag("active_widget_preview_toggle_$id")
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = if (isPreviewExpanded) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                                            contentDescription = if (isPreviewExpanded) "Masquer l'aperçu" else "Afficher l'aperçu",
+                                                                            tint = primaryColor
+                                                                        )
+                                                                    }
+                                                                    IconButton(
+                                                                        onClick = {
+                                                                            val mgr = android.appwidget.AppWidgetManager.getInstance(context)
+                                                                            com.example.ui.widget.IdelisAppWidgetProvider.updateAppWidget(
+                                                                                context = context,
+                                                                                appWidgetManager = mgr,
+                                                                                appWidgetId = id,
+                                                                                postSilentNotification = false,
+                                                                                isManualTap = true
+                                                                            )
+                                                                            pinFeedback = "Actualisation du widget « $displayName » lancée."
+                                                                        }
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Default.Refresh,
+                                                                            contentDescription = "Actualiser ce widget",
+                                                                            tint = primaryColor
+                                                                        )
+                                                                    }
+                                                                    Icon(
+                                                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                                        contentDescription = "Configurer",
+                                                                        tint = mutedColor
+                                                                    )
                                                                 }
-                                                                Icon(
-                                                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                                    contentDescription = "Configurer",
-                                                                    tint = mutedColor
-                                                                )
+
+                                                                if (isPreviewExpanded) {
+                                                                    val snapshot = com.example.ui.widget.IdelisWidgetPreferences
+                                                                        .getWidgetDeparturesSnapshot(context, id)
+                                                                    val previewDeps = snapshot.departures.ifEmpty { samplePreviewDepartures }
+                                                                    com.example.ui.widget.WidgetLivePreviewCard(
+                                                                        config = wConfig,
+                                                                        departures = previewDeps,
+                                                                        favoriteCount = favoriteCount,
+                                                                        resolvedStopName = displayName.removeSuffix(" (GPS)"),
+                                                                        modifier = Modifier
+                                                                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                                                                            .testTag("active_widget_preview_card_$id")
+                                                                    )
+                                                                }
                                                             }
                                                         }
 

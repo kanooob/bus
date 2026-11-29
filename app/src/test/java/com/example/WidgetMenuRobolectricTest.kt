@@ -578,4 +578,121 @@ class WidgetMenuRobolectricTest {
         assertTrue(confirmedConfig!!.showMenuButton)
         assertTrue(confirmedConfig!!.showFavoriteSwitch)
     }
+
+    @Test
+    fun `widget preview layout and provider metadata resolve realistic preview without loading placeholder`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previewViews = RemoteViews(context.packageName, R.layout.widget_idelis_preview)
+        val inflated = previewViews.apply(context, null)
+        assertNotNull(inflated)
+
+        val textViews = mutableListOf<String>()
+        fun collectText(view: android.view.View) {
+            if (view is android.widget.TextView) {
+                textViews.add(view.text.toString())
+            } else if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    collectText(view.getChildAt(i))
+                }
+            }
+        }
+        collectText(inflated)
+        assertTrue(textViews.any { it.contains("Pôle Bosquet") })
+        assertTrue(textViews.any { it.contains("Gare de Pau") })
+        assertTrue(textViews.any { it.contains("Cité Multimédia") })
+        assertFalse(textViews.any { it.contains("Chargement") })
+
+        val xmlParser = context.resources.getXml(R.xml.idelis_widget_info)
+        var foundPreviewLayout = false
+        var foundPreviewImage = false
+        var event = xmlParser.eventType
+        while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (event == org.xmlpull.v1.XmlPullParser.START_TAG && xmlParser.name == "appwidget-provider") {
+                val layoutRes = xmlParser.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "previewLayout", 0)
+                val imageRes = xmlParser.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "previewImage", 0)
+                foundPreviewLayout = layoutRes == R.layout.widget_idelis_preview
+                foundPreviewImage = imageRes == R.drawable.widget_preview
+            }
+            event = xmlParser.next()
+        }
+        assertTrue("previewLayout must point to R.layout.widget_idelis_preview", foundPreviewLayout)
+        assertTrue("previewImage must point to R.drawable.widget_preview", foundPreviewImage)
+        assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.widget_preview))
+    }
+
+    @Test
+    fun `buildPreviewRemoteViews renders sample departures for launcher pin preview`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val remoteViews = com.example.ui.widget.IdelisAppWidgetProvider.buildPreviewRemoteViews(
+            context = context,
+            config = WidgetConfig(
+                appWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                stopId = "ID_BOSQUET",
+                stopName = "Pôle Bosquet",
+                themeStyle = WidgetThemeStyle.LIGHT
+            )
+        )
+        val inflated = remoteViews.apply(context, null)
+        val stopName = inflated.findViewById<android.widget.TextView>(R.id.widget_stop_name)
+        val row1Dest = inflated.findViewById<android.widget.TextView>(R.id.row_1_destination)
+        val row2Dest = inflated.findViewById<android.widget.TextView>(R.id.row_2_destination)
+        assertEquals("Pôle Bosquet", stopName.text.toString())
+        assertEquals("Gare de Pau", row1Dest.text.toString())
+        assertEquals("Cité Multimédia", row2Dest.text.toString())
+    }
+
+    @Test
+    fun `settings modal and configure stop tab both display live widget preview`() {
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                SettingsModal(
+                    isDarkTheme = false,
+                    themeMode = ThemeMode.SYSTEM,
+                    onSelectThemeMode = {},
+                    primaryColorMode = PrimaryColorMode.APP_DEFAULT,
+                    onSelectPrimaryColorMode = {},
+                    inAppRefreshFrequency = InAppRefreshFrequency.EVERY_1_MIN,
+                    onSelectInAppRefreshFrequency = {},
+                    widgetRefreshFrequency = WidgetRefreshFrequency.EVERY_15_MIN,
+                    onSelectWidgetRefreshFrequency = {},
+                    widgetLocationFrequency = WidgetLocationFrequency.EVERY_15_MIN,
+                    onSelectWidgetLocationFrequency = {},
+                    gtfsSyncFrequency = GtfsSyncFrequency.DAILY_ON_OPEN,
+                    onSelectGtfsSyncFrequency = {},
+                    appUpdateCheckFrequency = AppUpdateCheckFrequency.DAILY_ON_OPEN,
+                    onSelectAppUpdateCheckFrequency = {},
+                    updateNetworkMode = UpdateNetworkMode.WIFI_AND_CELLULAR,
+                    onSelectUpdateNetworkMode = {},
+                    onDismissRequest = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_categories_menu")
+            .performScrollToNode(hasTestTag("settings_category_widgets"))
+        composeTestRule.onNodeWithTag("settings_category_widgets").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("settings_widget_preview_theme_LIGHT").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_widget_preview_card").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `widget configure screen shows live widget preview directly on Stop tab`() {
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                WidgetConfigureScreen(
+                    appWidgetId = 515,
+                    onConfigConfirmed = { _, _, _ -> },
+                    onCancel = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("widget_stop_list")
+            .performScrollToNode(hasTestTag("widget_stop_preview_card"))
+        composeTestRule.onNodeWithTag("widget_stop_preview_card").assertIsDisplayed()
+    }
 }

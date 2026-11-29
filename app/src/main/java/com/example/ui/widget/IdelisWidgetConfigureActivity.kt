@@ -864,6 +864,42 @@ fun WidgetConfigureScreen(
                             }
                         }
 
+                        // Aperçu en direct dès l'onglet Arrêt
+                        item(key = "preview_stop_section") {
+                            val effectivePreviewDepartures = previewDepartures.ifEmpty {
+                                if (isLoadingPreview) emptyList() else IdelisWidgetHelper.samplePreviewDepartures()
+                            }
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "APERÇU EN DIRECT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = primaryColor
+                                    )
+                                    Text(
+                                        text = "Temps réel • Adaptatif",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                WidgetLivePreviewCard(
+                                    config = widgetConfig,
+                                    departures = effectivePreviewDepartures,
+                                    favoriteCount = favoriteStopIds.size,
+                                    isLoading = isLoadingPreview,
+                                    resolvedStopName = if (widgetConfig.isDynamicNearest) resolvedNearestName else widgetConfig.stopName,
+                                    errorMessage = previewErrorMessage,
+                                    modifier = Modifier.testTag("widget_stop_preview_card")
+                                )
+                            }
+                        }
+
                         // Barre de recherche (locale + idelis.fr en direct)
                         item(key = "search_field") {
                             OutlinedTextField(

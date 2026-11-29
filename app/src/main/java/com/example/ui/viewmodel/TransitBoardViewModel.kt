@@ -867,6 +867,7 @@ class TransitBoardViewModel(
         viewModelScope.launch {
             repository.ensureStopSaved(stop)
         }
+        initialDeparturesRequested = true
         refreshDepartures(isManual = false, forceRefresh = true)
     }
 
