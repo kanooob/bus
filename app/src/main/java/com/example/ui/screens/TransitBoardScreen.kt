@@ -227,12 +227,13 @@ fun TransitBoardScreen(
                 isDarkTheme = effectiveDarkTheme
             )
 
-            // Indicateur de téléchargement initial en tâche de fond au lancement de l'application
-            if (uiState.isDownloadingData) {
+            // Barre de chargement uniquement lors du chargement des prochains bus
+            if (uiState.isLoading || uiState.isDeparturesLoading) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp),
+                        .height(3.dp)
+                        .testTag("departures_loading_bar"),
                     color = primaryAccent,
                     trackColor = primaryAccent.copy(alpha = 0.2f)
                 )

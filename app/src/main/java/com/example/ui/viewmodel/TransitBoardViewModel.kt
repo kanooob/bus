@@ -64,6 +64,7 @@ data class TransitBoardUiState(
     val allStops: List<GtfsStop> = emptyList(),
     val searchQuery: String = "",
     val isLoading: Boolean = false,
+    val isDeparturesLoading: Boolean = false,
     val isManualRefreshing: Boolean = false,
     val isOfflineFallback: Boolean = false,
     val departuresErrorMessage: String? = null,
@@ -832,6 +833,7 @@ class TransitBoardViewModel(
                     availableLines = reenriched.map { it.lineRef }.distinct(),
                     selectedLineFilter = null,
                     isLoading = false,
+                    isDeparturesLoading = false,
                     isManualRefreshing = false,
                     isOfflineFallback = cachedResult.isOfflineFallback,
                     departuresErrorMessage = null,
@@ -850,6 +852,7 @@ class TransitBoardViewModel(
                     availableLines = emptyList(),
                     selectedLineFilter = null,
                     isLoading = true,
+                    isDeparturesLoading = true,
                     isManualRefreshing = false,
                     isOfflineFallback = false,
                     departuresErrorMessage = null,
@@ -1408,6 +1411,7 @@ class TransitBoardViewModel(
             _uiState.update { current ->
                 current.copy(
                     isLoading = current.departures.isEmpty() && !current.isStopNotServed,
+                    isDeparturesLoading = !isManual,
                     isManualRefreshing = isManual
                 )
             }
@@ -1433,6 +1437,7 @@ class TransitBoardViewModel(
                         val hasExistingData = current.departures.isNotEmpty() || current.isStopNotServed
                         current.copy(
                             isLoading = false,
+                            isDeparturesLoading = false,
                             isManualRefreshing = false,
                             isOfflineFallback = true,
                             departuresErrorMessage = errMsg,
@@ -1480,6 +1485,7 @@ class TransitBoardViewModel(
                         filteredDepartures = filtered,
                         availableLines = lines,
                         isLoading = false,
+                        isDeparturesLoading = false,
                         isManualRefreshing = false,
                         isOfflineFallback = result.isOfflineFallback,
                         departuresErrorMessage = null,
@@ -1505,6 +1511,7 @@ class TransitBoardViewModel(
                     val hasExistingData = current.departures.isNotEmpty() || current.isStopNotServed
                     current.copy(
                         isLoading = false,
+                        isDeparturesLoading = false,
                         isManualRefreshing = false,
                         isOfflineFallback = true,
                         departuresErrorMessage = errMsg,
