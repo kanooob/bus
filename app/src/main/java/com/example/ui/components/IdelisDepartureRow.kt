@@ -1,44 +1,36 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.data.model.DepartureComparison
 import com.example.ui.theme.IdelisGold
-import com.example.ui.theme.SketchDivider
-import com.example.ui.theme.SketchRed
+import com.example.ui.theme.StatusTheoretical
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Formate le nom d'affichage de la ligne.
@@ -58,15 +50,15 @@ private fun formatLineLabel(lineRef: String): String {
  * - Icône en squircle (coins très arrondis 15dp) SANS bordure, l'image est découpée dans le squircle.
  * - Ligne à droite de l'icône, au niveau du haut.
  * - Direction en dessous de la ligne, au niveau du bas.
- * - Tout à droite : temps d'attente au niveau de la ligne.
- * - Statut réel de retard ou d'avance calculé par rapport à l'horaire théorique GTFS (+1min, -1min, A l'heure).
+ * - Tout à droite : temps d'attente au niveau du haut.
+ * - Statut réel de retard ou d'avance calculé par rapport à l'horaire théorique GTFS (+1min, -1min, À l'heure ou Théorique).
  * - Séparateur horizontal net entre chaque passage.
  */
 @Composable
 fun IdelisDepartureRow(
     departure: DepartureComparison,
     isDarkTheme: Boolean = false,
-    showSimulatedDelays: Boolean = true,
+    showSimulatedDelays: Boolean = false,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -100,36 +92,50 @@ fun IdelisDepartureRow(
         else -> Color(0xFF111111) // Contraste net sur fond blanc
     }
 
+    val hasLiveStatus = departure.isRealTime || showSimulatedDelays
+
     // Détermination du statut de retard (bas droit)
     val subStatusText = when {
+        !hasLiveStatus -> "Théorique"
         departure.delayMinutes > 0 -> "+${departure.delayMinutes}min"
         departure.delayMinutes < 0 -> "${departure.delayMinutes}min"
-        else -> "A l'heure"
+        else -> "À l'heure"
     }
 
     val subStatusColor = when {
+        !hasLiveStatus -> if (isDarkTheme) Color(0xFF9CA3AF) else StatusTheoretical
         departure.delayMinutes > 0 -> Color(0xFFD32F2F) // Retard en rouge
         departure.delayMinutes < 0 -> Color(0xFF0288D1) // Avance en bleu
-        departure.isDelayIndeterminate -> if (isDarkTheme) Color.White else Color(0xFF111111) // Retard aberrant / théorique manquant -> blanc ou noir
+        departure.isDelayIndeterminate -> if (isDarkTheme) Color.White else Color(0xFF111111)
         else -> Color(0xFF2E7D32) // Véritablement à l'heure -> vert
     }
 
     // Calcul de l'heure exacte d'arrivée
-    val arrivalClockTime = remember(departure) {
-        if (!departure.expectedDepartureTimeFormatted.isNullOrBlank() && departure.expectedDepartureTimeFormatted.contains(":")) {
+    val arrivalClockTime = remember(
+        departure.expectedDepartureTimeFormatted,
+        departure.aimedDepartureTimeFormatted,
+        departure.minutesUntilDeparture
+    ) {
+        if (!departure.expectedDepartureTimeFormatted.isNullOrBlank() &&
+            departure.expectedDepartureTimeFormatted.contains(":")
+        ) {
             departure.expectedDepartureTimeFormatted
-        } else if (departure.aimedDepartureTimeFormatted.isNotBlank() && departure.aimedDepartureTimeFormatted.contains(":")) {
+        } else if (departure.aimedDepartureTimeFormatted.isNotBlank() &&
+            departure.aimedDepartureTimeFormatted.contains(":")
+        ) {
             departure.aimedDepartureTimeFormatted
         } else {
-            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Paris")).apply {
-                add(java.util.Calendar.MINUTE, departure.minutesUntilDeparture.toInt())
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Europe/Paris")).apply {
+                add(Calendar.MINUTE, departure.minutesUntilDeparture.toInt())
             }
-            String.format(java.util.Locale.FRANCE, "%02d:%02d", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+            String.format(
+                Locale.FRANCE,
+                "%02d:%02d",
+                cal.get(Calendar.HOUR_OF_DAY),
+                cal.get(Calendar.MINUTE)
+            )
         }
     }
-
-    // Le statut est affiché uniquement quand la simulation de retard est active et que la donnée est en temps réel
-    val shouldDisplayStatus = showSimulatedDelays && departure.isRealTime
 
     Column(
         modifier = modifier
@@ -219,7 +225,7 @@ fun IdelisDepartureRow(
 
                 Spacer(modifier = Modifier.height(1.dp))
 
-                // Statut de retard / avance / à l'heure
+                // Statut de retard / avance / à l'heure / théorique
                 Text(
                     text = subStatusText,
                     color = subStatusColor,

@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -74,7 +73,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,8 +81,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.data.model.NotServedEntry
 import com.example.data.model.UpdateNetworkMode
 import com.example.data.remote.AppUpdateNotifier
@@ -97,10 +93,7 @@ import com.example.ui.components.IdelisSketchTopBar
 import com.example.ui.components.SettingsModal
 import com.example.ui.components.StopPickerModal
 import com.example.ui.components.TrafficInfoModal
-import com.example.ui.theme.SketchBlack
 import com.example.ui.theme.SketchRed
-import com.example.ui.theme.SketchWhite
-import com.example.ui.theme.TransitDarkBg
 import com.example.ui.viewmodel.TransitBoardViewModel
 import java.io.File
 
@@ -119,7 +112,6 @@ fun TransitBoardScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val isDark = effectiveDarkTheme || uiState.isDarkTheme && uiState.themeMode == com.example.data.model.ThemeMode.DARK
 
     var isStopPickerOpen by remember { mutableStateOf(false) }
     var isTrafficInfoOpen by remember { mutableStateOf(false) }
@@ -207,8 +199,8 @@ fun TransitBoardScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(backgroundColor)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .background(backgroundColor),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = backgroundColor
     ) { innerPadding ->
         Column(
@@ -444,7 +436,7 @@ fun TransitBoardScreen(
                         }
 
                         items(
-                            items = uiState.departures,
+                            items = uiState.filteredDepartures,
                             key = { it.id }
                         ) { departure ->
                             IdelisDepartureRow(

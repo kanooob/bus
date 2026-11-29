@@ -380,8 +380,8 @@ fun WidgetConfigureScreen(
         isWebSearching = false
     }
 
-    // Chargement de l'aperçu des passages quand l'arrêt change
-    LaunchedEffect(selectedStop, widgetConfig.isDynamicNearest, hasLocPerm) {
+    // Chargement de l'aperçu des passages quand l'arrêt ou la liste des arrêts chargés évolue
+    LaunchedEffect(selectedStop, widgetConfig.isDynamicNearest, hasLocPerm, stops.isNotEmpty()) {
         val stop = selectedStop ?: return@LaunchedEffect
         isLoadingPreview = true
         previewErrorMessage = null

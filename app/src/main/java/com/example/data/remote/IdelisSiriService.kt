@@ -115,23 +115,27 @@ class IdelisSiriService(
         stopId: String,
         theoreticalDepartures: List<GtfsTheoreticalDeparture>
     ): List<SiriMonitoredStopVisit> {
+        val parisTz = TimeZone.getTimeZone("Europe/Paris")
         val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.FRANCE).apply {
-            timeZone = TimeZone.getTimeZone("Europe/Paris")
+            timeZone = parisTz
         }
-        val nowCal = Calendar.getInstance()
+        val nowCal = Calendar.getInstance(parisTz)
 
         return theoreticalDepartures.mapIndexed { index, theo ->
             val parts = theo.departureTime.split(":")
-            val h = parts.getOrNull(0)?.toIntOrNull() ?: nowCal.get(Calendar.HOUR_OF_DAY)
+            val rawHour = parts.getOrNull(0)?.toIntOrNull() ?: nowCal.get(Calendar.HOUR_OF_DAY)
+            val h = rawHour % 24
             val m = parts.getOrNull(1)?.toIntOrNull() ?: nowCal.get(Calendar.MINUTE)
             val s = parts.getOrNull(2)?.toIntOrNull() ?: 0
 
-            val aimedCal = Calendar.getInstance().apply {
+            val aimedCal = Calendar.getInstance(parisTz).apply {
                 set(Calendar.HOUR_OF_DAY, h)
                 set(Calendar.MINUTE, m)
                 set(Calendar.SECOND, s)
                 set(Calendar.MILLISECOND, 0)
-                if (h < nowCal.get(Calendar.HOUR_OF_DAY)) {
+                if (rawHour >= 24) {
+                    add(Calendar.DAY_OF_YEAR, rawHour / 24)
+                } else if (before(nowCal)) {
                     add(Calendar.DAY_OF_YEAR, 1)
                 }
             }
