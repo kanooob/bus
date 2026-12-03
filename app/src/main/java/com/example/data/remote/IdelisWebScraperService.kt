@@ -94,6 +94,22 @@ class IdelisWebScraperService(
         private val QUAI_EXTRACT_REGEX = Regex("""\bquai[s]?\s*[:\-]?\s*([a-z]\d?|\d{1,2})\b""", RegexOption.IGNORE_CASE)
         private val ARRET_LABEL_REGEX = Regex("""(?:^|\s*[-–—]\s*|\s+)Arr[êe]t\s*:\s*""", RegexOption.IGNORE_CASE)
         private val DIRECTION_PREFIX_REGEX = Regex("""^\s*Direction\s*:\s*""", RegexOption.IGNORE_CASE)
+        private val ACCESSIBILITY_INFO_REGEX = Regex(
+            """\(?\s*(?:(?:l['’ʼ]\s*arr[êe]t|cet\s+arr[êe]t|arr[êe]t)\s+(?:n['’ʼ]\s*est\s+pas\s+|est\s+|non\s+)?)?(?:non\s+)?accessible\s+aux\s+personnes\s+[àa]\s+mobilit[ée]\s+r[ée]duite\s*\.?\s*\)?""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Supprime les mentions d'accessibilité PMR ("L'arrêt est accessible aux personnes à mobilité réduite", etc.)
+         * qui polluent les libellés d'arrêt/direction et les messages d'arrêt non desservi.
+         */
+        internal fun stripAccessibilityNotice(text: String): String {
+            if (text.isBlank()) return ""
+            return text
+                .replace(ACCESSIBILITY_INFO_REGEX, " ")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim(' ', '\t', '\n', '\r', '-', '–', '—', ':', ',', ';', '•', '·')
+        }
 
         /**
          * Extrait uniquement la mention de quai et sa lettre/numéro (ex: "Pl. d'Espagne - Bosquet Quai A" -> "Quai A").
@@ -300,7 +316,9 @@ class IdelisWebScraperService(
     fun parseStopMonitoringHtml(poleName: String, html: String): IdelisWebMonitoringResult {
         val doc = Jsoup.parse(html)
         val alertElement = doc.selectFirst(".alert, .alert-info, .alert-warning, .alert-danger")
-        val alertMessage = alertElement?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val alertMessage = alertElement?.text()?.trim()
+            ?.let { stripAccessibilityNotice(it) }
+            ?.takeIf { it.isNotBlank() }
 
         val fullDocText = doc.text()
         val isStopNotServed = containsNotServedText(fullDocText)
@@ -341,7 +359,7 @@ class IdelisWebScraperService(
                     val cleanDir = cleanNotServedTextFromLabel(currentDirection)
                         .ifBlank { "Direction non précisée" }
                     val cleanQuai = currentQuai?.let { cleanNotServedTextFromLabel(it) }?.takeIf { it.isNotBlank() }
-                    val formattedQuai = extractQuaiLabel(cleanQuai) ?: cleanQuai
+                    val formattedQuai = extractQuaiLabel(cleanQuai)
                     val dirWithQuai = if (formattedQuai != null) "$cleanDir ($formattedQuai)" else cleanDir
                     rawNotServedEntries.add(
                         NotServedEntry(
@@ -393,7 +411,10 @@ class IdelisWebScraperService(
                         val boxText = box.text().trim()
                         if (containsNotServedText(boxText) || isCurrentDirectionNotServed) {
                             hasNotServedInCurrentDirection = true
-                            notServedTimesForCurrentDirection.addAll(extractTimesFromNotServedText(boxText))
+                            val extractedTimes = extractTimesFromNotServedText(boxText).ifEmpty {
+                                extractTimesFromNotServedText(box.attr("data-horaire"))
+                            }
+                            notServedTimesForCurrentDirection.addAll(extractedTimes)
                             continue
                         }
 
@@ -446,9 +467,10 @@ class IdelisWebScraperService(
 
         val notServedMessage = if (isStopNotServed) {
             alertMessage?.takeIf { containsNotServedText(it) }
+                ?.let { stripAccessibilityNotice(it).takeIf { cleaned -> cleaned.isNotBlank() } }
                 ?: if (mergedNotServedEntries.isEmpty()) {
                     doc.select("p, span, div")
-                        .map { it.ownText().trim() }
+                        .map { stripAccessibilityNotice(it.ownText().trim()) }
                         .firstOrNull { containsNotServedText(it) && it.length <= 220 }
                         ?: "Cet arrêt n'est pas desservi actuellement."
                 } else {
@@ -486,7 +508,7 @@ class IdelisWebScraperService(
             .replace(Regex("""(?i)n['’ʼ]est\s+pas\s+desservi[^0-9\[]*"""), " ")
             .trim()
 
-        val timeRegex = Regex("""\b(\d{1,2}[:h]\d{2}|\d{1,3}\s*min|Imminent|À\s+l'approche)\b""", RegexOption.IGNORE_CASE)
+        val timeRegex = Regex("""\b(\d{1,2}\s*[:h]\s*\d{2}|\d{1,3}\s*min|Imminent|[ÀA]\s+l['’ʼ]approche)\b""", RegexOption.IGNORE_CASE)
         val matches = timeRegex.findAll(withoutPhrase).map { it.value.trim() }.toList()
         if (matches.isNotEmpty()) {
             return matches
@@ -499,10 +521,11 @@ class IdelisWebScraperService(
     }
 
     private fun cleanNotServedTextFromLabel(text: String): String {
-        return text
-            .replace(Regex("""(?i)cet\s+arr[êe]t\s+n['’ʼ]est\s+pas\s+desservi[^.\n]*"""), "")
-            .replace(Regex("""(?i)n['’ʼ]est\s+pas\s+desservi[^.\n]*"""), "")
-            .trim(' ', '-', '–', ':', ',', ';')
+        return stripAccessibilityNotice(
+            text
+                .replace(Regex("""(?i)cet\s+arr[êe]t\s+n['’ʼ]est\s+pas\s+desservi[^.\n]*"""), "")
+                .replace(Regex("""(?i)n['’ʼ]est\s+pas\s+desservi[^.\n]*"""), "")
+        )
     }
 
     private data class ParsedWebTrafficAlert(
@@ -1267,14 +1290,14 @@ class IdelisWebScraperService(
         } else {
             trimmed
         }
-        val dir = dirPart
-            .replace(DIRECTION_PREFIX_REGEX, "")
-            .trim(' ', '-', '–', '—')
-            .ifBlank { trimmed }
+        val dir = stripAccessibilityNotice(
+            dirPart
+                .replace(DIRECTION_PREFIX_REGEX, "")
+                .trim(' ', '-', '–', '—')
+        ).ifBlank { stripAccessibilityNotice(trimmed) }
 
         val rawStop = if (arretLabelMatch != null) {
-            trimmed.substring(arretLabelMatch.range.last + 1)
-                .trim(' ', '-', '–', '—')
+            stripAccessibilityNotice(trimmed.substring(arretLabelMatch.range.last + 1))
                 .takeIf { it.isNotBlank() }
         } else {
             null

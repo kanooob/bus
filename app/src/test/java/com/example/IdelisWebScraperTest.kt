@@ -171,8 +171,65 @@ class IdelisWebScraperTest {
         val entry = result.notServedEntries[0]
         assertEquals("6", entry.lineRef)
         assertEquals("Ligne 6", entry.lineName)
-        assertEquals("PAU Bosquet (Pau Université)", entry.direction)
+        assertEquals("PAU Bosquet", entry.direction)
         assertEquals(listOf("09:34", "09:53", "10:09", "10:31"), entry.times)
+    }
+
+    @Test
+    fun testNotServedStripsAccessibilityNoticeAndKeepsOnlyQuaiIfPresent() {
+        val html = """
+            <div class="ligne-group">
+                <div class="row">
+                    <div class="col-12"><img class="picto-ligne" src="/fileadmin/user_upload/pictos/T1.png" alt="Ligne T1" /></div>
+                </div>
+                <div class="row">
+                    <div class="col-12">
+                        <span class="text-black-50">
+                            Direction: PAU Cite Multimedia -  Arrêt: JURANCON LP A. Campa
+                            <span>L'arrêt est accessible aux personnes à mobilité réduite</span>
+                        </span>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-12"><div class="p-1 text-center border rounded">Cet arrêt n'est pas desservi [14:12]</div></div>
+                </div>
+            </div>
+            <div class="ligne-group">
+                <div class="row">
+                    <div class="col-12"><img class="picto-ligne" src="/fileadmin/user_upload/pictos/F.png" alt="Ligne F" /></div>
+                </div>
+                <div class="row">
+                    <div class="col-12">
+                        <span class="text-black-50">
+                            Direction: PAU Gare de Pau - Arrêt: Pl. d'Espagne - Bosquet Quai B
+                        </span>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-12"><div class="p-1 text-center border rounded">Cet arrêt n'est pas desservi [14:25]</div></div>
+                </div>
+            </div>
+        """.trimIndent()
+
+        val result = service.parseStopMonitoringHtml("LP A. Campa", html)
+        assertTrue(result.isStopNotServed)
+        assertEquals(2, result.notServedEntries.size)
+
+        val entryWithoutQuai = result.notServedEntries[0]
+        assertEquals("PAU Cite Multimedia", entryWithoutQuai.direction)
+        assertFalse(entryWithoutQuai.direction.contains("JURANCON", ignoreCase = true))
+        assertFalse(entryWithoutQuai.direction.contains("accessible", ignoreCase = true))
+        assertEquals(listOf("14:12"), entryWithoutQuai.times)
+
+        val entryWithQuai = result.notServedEntries[1]
+        assertEquals("PAU Gare de Pau (Quai B)", entryWithQuai.direction)
+        assertEquals(listOf("14:25"), entryWithQuai.times)
+
+        val (dir2, quai2) = service.parseDirectionAndQuai(
+            "Direction: PAU Bosquet - Arrêt: Pau Gare (L’arrêt n'est pas accessible aux personnes à mobilité réduite.)"
+        )
+        assertEquals("PAU Bosquet", dir2)
+        assertEquals("Pau Gare", quai2)
     }
 
     @Test
