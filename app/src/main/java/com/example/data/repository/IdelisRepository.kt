@@ -63,7 +63,8 @@ data class DeparturesResult(
     val notServedMessage: String? = null,
     val notServedEntries: List<NotServedEntry> = emptyList(),
     val isError: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isTheoreticalFallback: Boolean = false
 )
 
 data class NearestStopResolution(
@@ -1204,7 +1205,10 @@ class IdelisRepository(
                             poleName = poleName,
                             requestorRef = requestorRef
                         )
-                        if (!result.isError && (result.departures.isNotEmpty() || result.isStopNotServed)) {
+                        if (!result.isError &&
+                            !result.isTheoreticalFallback &&
+                            (result.departures.isNotEmpty() || result.isStopNotServed)
+                        ) {
                             recentDeparturesCache[requestKey] = System.currentTimeMillis() to result
                         }
                         result
@@ -1363,13 +1367,27 @@ class IdelisRepository(
                 )
             }
 
-            // HTTP 200 idelis.fr déjà reçu avec 0 passage en cours : inutile d'attendre 5s sur SIRI SOAP
+            // HTTP 200 idelis.fr déjà reçu sans aucun bus temps réel :
+            // basculer sur les horaires théoriques (prévisions) sans interroger SIRI SOAP.
+            val fallbackDepartures = buildEffectiveTheoreticalFallback(
+                stop = stop,
+                stopId = stopId,
+                heavyHydrateDeferred = heavyHydrateDeferred,
+                initialTheoretical = theoreticalDepartures,
+                cleanWebDeps = cleanWebDeps,
+                poleName = effectivePole
+            )
             return@coroutineScope DeparturesResult(
-                departures = emptyList(),
+                departures = fallbackDepartures,
                 isOfflineFallback = false,
                 isSimulation = false,
-                statusMessage = monitoring.alertMessage
-                    ?: "Aucun passage en temps réel retourné par le réseau pour cet arrêt"
+                statusMessage = if (fallbackDepartures.isNotEmpty()) {
+                    "Prévisions théoriques • aucun bus en temps réel actuellement"
+                } else {
+                    monitoring.alertMessage
+                        ?: "Aucun passage en temps réel retourné par le réseau pour cet arrêt"
+                },
+                isTheoreticalFallback = fallbackDepartures.isNotEmpty()
             )
         } else {
             Log.w(TAG, "Erreur lors de l'appel direct idelis.fr pour '$poleName': ${effectiveWebError?.message}")
@@ -1401,19 +1419,166 @@ class IdelisRepository(
             Log.w(TAG, "Erreur réseau SIRI SOAP: ${e.message}")
         }
 
-        // 3. Le flux principal web a échoué et SIRI n'a pas pu fournir de passages temps réel
+        // 3. Le flux principal web a échoué et SIRI n'a pas pu fournir de passages temps réel :
+        // afficher les horaires théoriques en tant que prévisions en conservant le diagnostic d'erreur.
         val friendlyError = NetworkErrorHelper.formatError(
             effectiveWebError ?: siriError,
             fallback = "Impossible de récupérer les prochains passages. Vérifiez votre connexion."
         )
+        val fallbackDepartures = buildEffectiveTheoreticalFallback(
+            stop = stop,
+            stopId = stopId,
+            heavyHydrateDeferred = heavyHydrateDeferred,
+            initialTheoretical = theoreticalDepartures,
+            cleanWebDeps = emptyList(),
+            poleName = effectivePole
+        )
         DeparturesResult(
-            departures = emptyList(),
+            departures = fallbackDepartures,
             isOfflineFallback = true,
             isSimulation = false,
-            statusMessage = friendlyError,
+            statusMessage = if (fallbackDepartures.isNotEmpty()) {
+                "Prévisions théoriques (temps réel indisponible)"
+            } else {
+                friendlyError
+            },
             isError = true,
-            errorMessage = friendlyError
+            errorMessage = friendlyError,
+            isTheoreticalFallback = fallbackDepartures.isNotEmpty()
         )
+    }
+
+    private suspend fun buildEffectiveTheoreticalFallback(
+        stop: GtfsStop?,
+        stopId: String,
+        heavyHydrateDeferred: Deferred<Unit>?,
+        initialTheoretical: List<GtfsTheoreticalDeparture>,
+        cleanWebDeps: List<IdelisWebDeparture>,
+        poleName: String?
+    ): List<DepartureComparison> {
+        val webScheduled = buildWebScheduledTheoreticalDepartures(
+            webDepartures = cleanWebDeps,
+            stop = stop,
+            poleName = poleName
+        )
+        if (webScheduled.isNotEmpty()) {
+            return webScheduled
+        }
+
+        if ((GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty()) &&
+            heavyHydrateDeferred != null
+        ) {
+            withTimeoutOrNull(3_000L) {
+                heavyHydrateDeferred.await()
+            }
+        }
+
+        val effectiveTheoretical = if (GtfsScheduleIndex.current != null || initialTheoretical.isEmpty()) {
+            buildTheoreticalDeparturesForStop(stop, stopId)
+        } else {
+            initialTheoretical
+        }
+        return buildTheoreticalOnlyDepartures(
+            gtfsList = effectiveTheoretical,
+            stop = stop,
+            poleName = poleName
+        )
+    }
+
+    private fun buildWebScheduledTheoreticalDepartures(
+        webDepartures: List<IdelisWebDeparture>,
+        stop: GtfsStop?,
+        poleName: String?
+    ): List<DepartureComparison> {
+        val scheduledWeb = webDepartures.filter { !it.isRealTime }
+        if (scheduledWeb.isEmpty()) return emptyList()
+
+        val parisTz = GtfsScheduleIndex.PARIS_TZ
+        val nowCal = Calendar.getInstance(parisTz)
+        val nowMs = nowCal.timeInMillis
+        val nowHour = nowCal.get(Calendar.HOUR_OF_DAY)
+        val normalizedDirCache = HashMap<String, String>(16)
+        fun fastNorm(raw: String) = normalizedDirCache.getOrPut(raw) { normalizeDirection(raw) }
+
+        val candidates = ArrayList<DepartureComparison>(scheduledWeb.size)
+        val seenKeys = HashSet<String>()
+
+        scheduledWeb.forEachIndexed { index, dep ->
+            val hm = parseHourMinuteFast(dep.timeText)
+            val depCal = Calendar.getInstance(parisTz).apply {
+                timeInMillis = nowMs
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (hm != null) {
+                    val rawH = hm.first
+                    val m = hm.second
+                    set(Calendar.HOUR_OF_DAY, rawH % 24)
+                    set(Calendar.MINUTE, m)
+                    if (rawH >= 24 && nowHour >= 4) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    } else if (rawH < 24 && timeInMillis < nowMs - 60_000L && rawH < 4 && nowHour >= 20) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                } else {
+                    add(Calendar.MINUTE, (dep.waitMinutes ?: 0).coerceAtLeast(0))
+                }
+            }
+            val diffMs = depCal.timeInMillis - nowMs
+            if (diffMs < -60_000L) return@forEachIndexed
+
+            val minutesUntil = ((diffMs + 30_000L) / 60_000L).coerceAtLeast(0L)
+            val formattedTime = String.format(
+                Locale.FRANCE,
+                "%02d:%02d",
+                depCal.get(Calendar.HOUR_OF_DAY),
+                depCal.get(Calendar.MINUTE)
+            )
+            val lineKey = dep.lineRef.trim()
+                .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
+                .uppercase(Locale.ROOT)
+            val dedupKey = "$lineKey|${fastNorm(dep.direction)}|$formattedTime"
+            if (!seenKeys.add(dedupKey)) return@forEachIndexed
+
+            val route = globalOfficialRoutesMap[lineKey] ?: officialRoutesMap[lineKey]
+            val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() }
+                ?: getRouteColors(dep.lineRef).first
+            val textHex = computeContrastTextHex(colorHex)
+            val iconUrl = resolveLineIconUrl(dep.lineRef) ?: dep.linePictoUrl
+            val quaiLabel = IdelisWebScraperService.extractQuaiLabel(dep.stopQuai)
+                ?: resolveQuaiFromServingsCache(
+                    lineRef = lineKey,
+                    depDirNorm = fastNorm(dep.direction),
+                    stop = stop,
+                    poleName = poleName,
+                    fastNormalizeDir = ::fastNorm
+                )
+            val dest = if (quaiLabel != null && !dep.direction.contains("Quai", ignoreCase = true)) {
+                "${dep.direction} ($quaiLabel)"
+            } else {
+                dep.direction
+            }
+
+            candidates.add(
+                DepartureComparison(
+                    id = "theo_web_${lineKey}_${index}_$formattedTime",
+                    lineRef = dep.lineRef,
+                    lineName = dep.lineName,
+                    destinationName = dest,
+                    routeColorHex = colorHex,
+                    routeTextColorHex = textHex,
+                    aimedDepartureTimeFormatted = formattedTime,
+                    expectedDepartureTimeFormatted = formattedTime,
+                    delayMinutes = 0,
+                    status = DepartureStatus.THEORETICAL_ONLY,
+                    isRealTime = false,
+                    minutesUntilDeparture = minutesUntil,
+                    comparisonLabel = "Prévision théorique • $formattedTime",
+                    iconUrl = iconUrl
+                )
+            )
+        }
+
+        return candidates.sortedBy { it.minutesUntilDeparture }
     }
 
     /**
@@ -1706,10 +1871,7 @@ class IdelisRepository(
         }
 
         val departures = mutableListOf<GtfsTheoreticalDeparture>()
-        val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.FRANCE).apply {
-            timeZone = parisTz
-        }
-        val candidateHours = (-1..2).map { (currentHour + it + 24) % 24 }.distinct()
+        val candidateHourOffsets = 0..2
 
         for (serving in distinctServings) {
             val line = serving.lineRef.uppercase()
@@ -1745,21 +1907,16 @@ class IdelisRepository(
             val lineOffset = (abs(serving.lineRef.hashCode() * 31 + serving.direction.hashCode()) % intervalMin)
             val perServing = mutableListOf<GtfsTheoreticalDeparture>()
 
-            for (h in candidateHours) {
+            for (hourOffset in candidateHourOffsets) {
+                val rawHour = currentHour + hourOffset
+                val hMod = rawHour % 24
                 // Les bus Idelis ne circulent pas au cœur de la nuit (01h00 - 05h45)
-                if (h in 1..5) continue
+                if (hMod in 1..5) continue
                 for (m in lineOffset until 60 step intervalMin) {
-                    if (h == 6 && m < 15 && effectivePeriod == IdelisPeriod.VERTE) continue
-                    if (h == 0 && m > 30) continue
+                    if (hMod == 6 && m < 15 && effectivePeriod == IdelisPeriod.VERTE) continue
+                    if (hMod == 0 && m > 30) continue
 
-                    val depCal = Calendar.getInstance(parisTz).apply {
-                        set(Calendar.HOUR_OF_DAY, h)
-                        set(Calendar.MINUTE, m)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }
-
-                    val timeStr = timeFormat.format(depCal.time)
+                    val timeStr = String.format(Locale.FRANCE, "%02d:%02d:00", rawHour, m)
                     val route = globalOfficialRoutesMap[serving.lineRef.uppercase()] ?: officialRoutesMap[serving.lineRef.uppercase()]
                     val fallbackColors = getRouteColors(serving.lineRef)
                     val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: fallbackColors.first
@@ -2109,51 +2266,131 @@ class IdelisRepository(
         return comparisons
     }
 
-    private fun buildTheoreticalOnlyDepartures(
-        gtfsList: List<GtfsTheoreticalDeparture>
+    internal fun buildTheoreticalOnlyDepartures(
+        gtfsList: List<GtfsTheoreticalDeparture>,
+        stop: GtfsStop? = null,
+        poleName: String? = null,
+        nowCal: Calendar = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ)
     ): List<DepartureComparison> {
-        val parisTz = GtfsScheduleIndex.PARIS_TZ
-        val nowCal = Calendar.getInstance(parisTz)
-        val nowMs = nowCal.timeInMillis
+        if (gtfsList.isEmpty()) return emptyList()
 
-        val list = gtfsList.mapIndexed { index, theo ->
+        val parisTz = GtfsScheduleIndex.PARIS_TZ
+        val nowMs = nowCal.timeInMillis
+        val nowHour = nowCal.get(Calendar.HOUR_OF_DAY)
+        val normalizedDirCache = HashMap<String, String>(32)
+        fun fastNorm(raw: String): String = normalizedDirCache.getOrPut(raw) { normalizeDirection(raw) }
+
+        data class ScheduledCandidate(
+            val theo: GtfsTheoreticalDeparture,
+            val formattedTime: String,
+            val minutesUntil: Long,
+            val lineKey: String,
+            val dirNorm: String
+        )
+
+        val upcomingToday = ArrayList<ScheduledCandidate>(gtfsList.size)
+        val wrappedTomorrow = ArrayList<ScheduledCandidate>(gtfsList.size)
+
+        for (theo in gtfsList) {
             val timeParts = theo.departureTime.split(":")
-            val rawHour = timeParts.getOrNull(0)?.toIntOrNull() ?: nowCal.get(Calendar.HOUR_OF_DAY)
+            val rawHour = timeParts.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
+            val minute = timeParts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceIn(0, 59) ?: continue
+            val second = timeParts.getOrNull(2)?.trim()?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+
             val depCal = Calendar.getInstance(parisTz).apply {
+                timeInMillis = nowMs
                 set(Calendar.HOUR_OF_DAY, rawHour % 24)
-                set(Calendar.MINUTE, timeParts.getOrNull(1)?.toIntOrNull() ?: nowCal.get(Calendar.MINUTE))
-                set(Calendar.SECOND, 0)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, second)
                 set(Calendar.MILLISECOND, 0)
-                if (rawHour >= 24 || get(Calendar.HOUR_OF_DAY) < nowCal.get(Calendar.HOUR_OF_DAY)) {
+                if (rawHour >= 24 && nowHour >= 4) {
                     add(Calendar.DAY_OF_YEAR, 1)
                 }
             }
-            val depMs = depCal.timeInMillis
-            val minutesUntil = if (depMs > nowMs) ((depMs - nowMs + 30000L) / 60000.0).roundToLong() else 0L
 
-            val formattedTime = String.format(Locale.FRANCE, "%02d:%02d", depCal.get(Calendar.HOUR_OF_DAY), depCal.get(Calendar.MINUTE))
-            val comparisonLabel = "$formattedTime (À l'heure)"
-            val iconUrl = resolveLineIconUrl(theo.routeShortName)
-
-            DepartureComparison(
-                id = "gtfs_${theo.routeShortName}_${index}_${theo.tripHeadsign}_$formattedTime",
-                lineRef = theo.routeShortName,
-                lineName = theo.routeLongName,
-                destinationName = theo.tripHeadsign,
-                routeColorHex = theo.routeColor,
-                routeTextColorHex = theo.routeTextColor,
-                aimedDepartureTimeFormatted = formattedTime,
-                expectedDepartureTimeFormatted = formattedTime,
-                delayMinutes = 0,
-                status = DepartureStatus.ON_TIME,
-                isRealTime = true,
-                minutesUntilDeparture = minutesUntil,
-                comparisonLabel = comparisonLabel,
-                iconUrl = iconUrl
+            val formattedTime = String.format(
+                Locale.FRANCE,
+                "%02d:%02d",
+                depCal.get(Calendar.HOUR_OF_DAY),
+                depCal.get(Calendar.MINUTE)
             )
+            val lineKey = theo.routeShortName.trim()
+                .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
+                .uppercase(Locale.ROOT)
+            val dirNorm = fastNorm(theo.tripHeadsign)
+            val diffMs = depCal.timeInMillis - nowMs
+
+            if (diffMs >= -30_000L) {
+                val mins = ((diffMs + 30_000L) / 60_000L).coerceAtLeast(0L)
+                upcomingToday.add(ScheduledCandidate(theo, formattedTime, mins, lineKey, dirNorm))
+            } else {
+                val tomorrowCal = (depCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+                val tomorrowDiffMs = tomorrowCal.timeInMillis - nowMs
+                val mins = ((tomorrowDiffMs + 30_000L) / 60_000L).coerceAtLeast(0L)
+                wrappedTomorrow.add(ScheduledCandidate(theo, formattedTime, mins, lineKey, dirNorm))
+            }
         }
 
-        return list.sortedBy { it.minutesUntilDeparture }
+        val sortedCandidates = (if (upcomingToday.isNotEmpty()) upcomingToday else wrappedTomorrow)
+            .sortedBy { it.minutesUntil }
+
+        val seenKeys = HashSet<String>(sortedCandidates.size)
+        val countPerLineDir = HashMap<String, Int>()
+        val results = ArrayList<DepartureComparison>(30)
+
+        for ((index, candidate) in sortedCandidates.withIndex()) {
+            val lineDirKey = "${candidate.lineKey}|${candidate.dirNorm}"
+            val dedupKey = "$lineDirKey|${candidate.formattedTime}"
+            if (!seenKeys.add(dedupKey)) continue
+
+            val existingForLineDir = countPerLineDir[lineDirKey] ?: 0
+            if (existingForLineDir >= 3) continue
+            countPerLineDir[lineDirKey] = existingForLineDir + 1
+
+            val theo = candidate.theo
+            val route = globalOfficialRoutesMap[candidate.lineKey] ?: officialRoutesMap[candidate.lineKey]
+            val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() }
+                ?: theo.routeColor.removePrefix("#").takeIf { it.isNotBlank() }
+                ?: getRouteColors(theo.routeShortName).first
+            val textHex = computeContrastTextHex(colorHex)
+            val iconUrl = resolveLineIconUrl(theo.routeShortName)
+
+            val quaiLabel = IdelisWebScraperService.extractQuaiLabel(theo.stopName)
+                ?: resolveQuaiFromServingsCache(
+                    lineRef = candidate.lineKey,
+                    depDirNorm = candidate.dirNorm,
+                    stop = stop,
+                    poleName = poleName,
+                    fastNormalizeDir = ::fastNorm
+                )
+            val dest = if (quaiLabel != null && !theo.tripHeadsign.contains("Quai", ignoreCase = true)) {
+                "${theo.tripHeadsign} ($quaiLabel)"
+            } else {
+                theo.tripHeadsign
+            }
+
+            results.add(
+                DepartureComparison(
+                    id = "theo_${candidate.lineKey}_${index}_${candidate.dirNorm}_${candidate.formattedTime}",
+                    lineRef = theo.routeShortName,
+                    lineName = theo.routeLongName,
+                    destinationName = dest,
+                    routeColorHex = colorHex,
+                    routeTextColorHex = textHex,
+                    aimedDepartureTimeFormatted = candidate.formattedTime,
+                    expectedDepartureTimeFormatted = candidate.formattedTime,
+                    delayMinutes = 0,
+                    status = DepartureStatus.THEORETICAL_ONLY,
+                    isRealTime = false,
+                    minutesUntilDeparture = candidate.minutesUntil,
+                    comparisonLabel = "Prévision théorique • ${candidate.formattedTime}",
+                    iconUrl = iconUrl
+                )
+            )
+            if (results.size >= 30) break
+        }
+
+        return results
     }
 
     private fun parseTimeToMinutesFromNow(timeStr: String, nowCal: Calendar): Long {

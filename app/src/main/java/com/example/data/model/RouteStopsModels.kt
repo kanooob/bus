@@ -12,7 +12,9 @@ data class RouteStopItem(
     val isCurrentStop: Boolean = false,
     val isPassedBeforeCurrent: Boolean = false,
     val connectingLines: List<String> = emptyList(),
-    val commune: String? = null
+    val commune: String? = null,
+    val arrivalTimeFormatted: String? = null,
+    val isArrivalRealTime: Boolean = false
 )
 
 /**

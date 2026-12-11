@@ -1740,7 +1740,11 @@ class ExampleRobolectricTest {
                     parentStation = "EmptyStop"
                 )
             )
-            assertTrue(emptyRes.departures.isEmpty())
+            assertTrue("Le repli théorique doit être actif quand 0 bus temps réel sont disponibles", emptyRes.isTheoreticalFallback)
+            assertTrue("Des prévisions théoriques doivent être affichées en l'absence de bus", emptyRes.departures.isNotEmpty())
+            assertTrue(
+                emptyRes.departures.all { !it.isRealTime && it.status == com.example.data.model.DepartureStatus.THEORETICAL_ONLY }
+            )
             assertEquals("SIRI ne doit pas être interrogé quand stop_monitoring HTTP 200 a déjà répondu", 0, siriCalls.get())
 
             // 2. ViewModel : sélection d'un nouvel arrêt -> clear immédiat + isLoading = true, puis retour -> cache instantané

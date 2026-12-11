@@ -169,7 +169,7 @@ fun RouteStopsModal(
     }
 
     val statusText = when {
-        !routeDetail.isRealTime -> "Théorique"
+        !routeDetail.isRealTime -> "Prévision théorique"
         displayedDelayMinutes > 0 -> "+$displayedDelayMinutes min"
         displayedDelayMinutes < 0 -> "$displayedDelayMinutes min"
         else -> "À l'heure"
@@ -965,6 +965,33 @@ private fun RouteStopTimelineRow(
                     color = textSecondaryColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (!item.isPassedBeforeCurrent && !item.arrivalTimeFormatted.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            val timePillBg = when {
+                item.isCurrentStop -> routeColor.copy(alpha = if (isDarkTheme) 0.28f else 0.16f)
+                item.isTerminus -> routeColor.copy(alpha = if (isDarkTheme) 0.22f else 0.12f)
+                else -> if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+            }
+            val timeTextColor = if (isDarkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = timePillBg,
+                modifier = Modifier.testTag("stop_arrival_time_${item.sequenceIndex}")
+            ) {
+                Text(
+                    text = item.arrivalTimeFormatted,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = if (item.isCurrentStop || item.isTerminus) FontWeight.ExtraBold else FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                        color = timeTextColor
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }

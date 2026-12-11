@@ -215,7 +215,12 @@ class LifecycleAndErrorHandlingTest {
 
             val state = viewModel.uiState.value
             assertFalse(state.isLoading)
-            assertTrue(state.departures.isEmpty())
+            assertTrue("Le repli théorique doit être activé en l'absence de bus temps réel", state.isTheoreticalFallback)
+            assertTrue("Les horaires théoriques de secours doivent s'afficher", state.departures.isNotEmpty())
+            assertTrue(
+                "Tous les départs affichés en repli doivent être marqués comme prévisions théoriques",
+                state.departures.all { !it.isRealTime && it.status == com.example.data.model.DepartureStatus.THEORETICAL_ONLY }
+            )
             assertNotNull("Un message d'erreur doit être affiché", state.departuresErrorMessage)
             assertTrue(
                 "Le message d'erreur doit expliquer le problème réseau",

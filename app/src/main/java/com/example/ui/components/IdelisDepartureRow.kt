@@ -79,15 +79,20 @@ fun IdelisDepartureRow(
     val dividerColor = if (isDarkTheme) Color(0xFF262C36) else Color(0xFFE5E7EB)
 
     // Détermination du temps d'attente (haut droit)
-    val isImminent = departure.minutesUntilDeparture <= 1L
+    val isImminent = departure.isRealTime && departure.minutesUntilDeparture <= 1L
     val mainTimeText = when {
-        departure.minutesUntilDeparture <= 0 -> "Imminent"
+        departure.minutesUntilDeparture <= 0 -> if (departure.isRealTime) "Imminent" else "Maintenant"
         departure.minutesUntilDeparture == 1L -> "Dans 1min"
+        departure.minutesUntilDeparture >= 60L -> {
+            val h = departure.minutesUntilDeparture / 60L
+            val m = departure.minutesUntilDeparture % 60L
+            if (m == 0L) "Dans ${h}h" else String.format(Locale.FRANCE, "Dans %dh%02d", h, m)
+        }
         else -> "Dans ${departure.minutesUntilDeparture}min"
     }
 
     val mainTimeColor = when {
-        isImminent -> Color(0xFFD32F2F) // Alerte rouge contrastée pour départ imminent
+        isImminent -> Color(0xFFD32F2F) // Alerte rouge contrastée pour départ imminent en temps réel
         isDarkTheme -> Color.White
         else -> Color(0xFF111111) // Contraste net sur fond blanc
     }
@@ -217,7 +222,7 @@ fun IdelisDepartureRow(
 
                 // Heure d'arrivée programmée ou estimée
                 Text(
-                    text = "Arrivée $arrivalClockTime",
+                    text = if (departure.isRealTime) "Arrivée $arrivalClockTime" else "Prévu $arrivalClockTime",
                     color = if (isDarkTheme) Color(0xFFE2E8F0) else Color(0xFF1E293B),
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 12.5.sp

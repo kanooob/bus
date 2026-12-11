@@ -67,6 +67,7 @@ data class TransitBoardUiState(
     val isDeparturesLoading: Boolean = false,
     val isManualRefreshing: Boolean = false,
     val isOfflineFallback: Boolean = false,
+    val isTheoreticalFallback: Boolean = false,
     val departuresErrorMessage: String? = null,
     val isSimulationMode: Boolean = false, // Retards simulés désactivés, seuls les passages issus des requêtes réelles sont affichés
     val requestorRef: String = IdelisSiriService.DEFAULT_REQUESTOR_REF,
@@ -817,7 +818,7 @@ class TransitBoardViewModel(
                 .take(PreferencesManager.MAX_RECENT_STOPS)
         val interval = _uiState.value.inAppRefreshFrequency.intervalSeconds
         val cachedPair = stopUiCache[stop.stopId]?.takeIf { (ts, res) ->
-            !res.isError && System.currentTimeMillis() - ts < STOP_UI_CACHE_TTL_MS
+            !res.isError && !res.isTheoreticalFallback && System.currentTimeMillis() - ts < STOP_UI_CACHE_TTL_MS
         }
         val cachedResult = cachedPair?.second
 
@@ -836,6 +837,7 @@ class TransitBoardViewModel(
                     isDeparturesLoading = false,
                     isManualRefreshing = false,
                     isOfflineFallback = cachedResult.isOfflineFallback,
+                    isTheoreticalFallback = cachedResult.isTheoreticalFallback,
                     departuresErrorMessage = null,
                     statusMessage = cachedResult.statusMessage,
                     isStopNotServed = cachedResult.isStopNotServed,
@@ -855,6 +857,7 @@ class TransitBoardViewModel(
                     isDeparturesLoading = true,
                     isManualRefreshing = false,
                     isOfflineFallback = false,
+                    isTheoreticalFallback = false,
                     departuresErrorMessage = null,
                     isStopNotServed = false,
                     notServedMessage = null,
@@ -1435,22 +1438,56 @@ class TransitBoardViewModel(
                 if (result.isError) {
                     val errMsg = result.errorMessage ?: result.statusMessage
                     _uiState.update { current ->
-                        val hasExistingData = current.departures.isNotEmpty() || current.isStopNotServed
-                        current.copy(
-                            isLoading = false,
-                            isDeparturesLoading = false,
-                            isManualRefreshing = false,
-                            isOfflineFallback = true,
-                            departuresErrorMessage = errMsg,
-                            statusMessage = if (hasExistingData) current.statusMessage else errMsg,
-                            secondsUntilRefresh = nextInterval
-                        )
+                        val hasLiveExisting = current.departures.any { it.isRealTime } || current.isStopNotServed
+                        if (hasLiveExisting) {
+                            current.copy(
+                                isLoading = false,
+                                isDeparturesLoading = false,
+                                isManualRefreshing = false,
+                                isOfflineFallback = true,
+                                departuresErrorMessage = errMsg,
+                                statusMessage = current.statusMessage,
+                                secondsUntilRefresh = nextInterval
+                            )
+                        } else if (result.departures.isNotEmpty()) {
+                            val lines = result.departures.map { it.lineRef }.distinct()
+                            val currentFilter = current.selectedLineFilter
+                            val filtered = if (currentFilter != null) {
+                                result.departures.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
+                            } else {
+                                result.departures
+                            }
+                            current.copy(
+                                departures = result.departures,
+                                filteredDepartures = filtered,
+                                availableLines = lines,
+                                isLoading = false,
+                                isDeparturesLoading = false,
+                                isManualRefreshing = false,
+                                isOfflineFallback = true,
+                                isTheoreticalFallback = result.isTheoreticalFallback,
+                                departuresErrorMessage = errMsg,
+                                statusMessage = result.statusMessage,
+                                secondsUntilRefresh = nextInterval
+                            )
+                        } else {
+                            current.copy(
+                                isLoading = false,
+                                isDeparturesLoading = false,
+                                isManualRefreshing = false,
+                                isOfflineFallback = true,
+                                isTheoreticalFallback = false,
+                                departuresErrorMessage = errMsg,
+                                statusMessage = errMsg,
+                                secondsUntilRefresh = nextInterval
+                            )
+                        }
                     }
                     return@launch
                 }
 
                 lastDeparturesRefreshCompletedAtMs = System.currentTimeMillis()
-                if (!result.isOfflineFallback) {
+                if (!result.isOfflineFallback && !result.isTheoreticalFallback) {
                     stopUiCache[stop.stopId] = System.currentTimeMillis() to result
                 }
 
@@ -1489,6 +1526,7 @@ class TransitBoardViewModel(
                         isDeparturesLoading = false,
                         isManualRefreshing = false,
                         isOfflineFallback = result.isOfflineFallback,
+                        isTheoreticalFallback = result.isTheoreticalFallback,
                         departuresErrorMessage = null,
                         statusMessage = result.statusMessage,
                         lastUpdatedFormatted = updatedStr,
@@ -1608,8 +1646,14 @@ class TransitBoardViewModel(
                     }
                 )
             }
-            if (refreshAfter || (_uiState.value.departures.isEmpty() && !_uiState.value.isStopNotServed && _uiState.value.lastUpdatedFormatted.isBlank())) {
-                refreshDepartures(isManual = false, forceRefresh = refreshAfter)
+            if (refreshAfter ||
+                _uiState.value.isTheoreticalFallback ||
+                (_uiState.value.departures.isEmpty() && !_uiState.value.isStopNotServed && _uiState.value.lastUpdatedFormatted.isBlank())
+            ) {
+                refreshDepartures(
+                    isManual = false,
+                    forceRefresh = refreshAfter || _uiState.value.isTheoreticalFallback
+                )
             }
         }
     }

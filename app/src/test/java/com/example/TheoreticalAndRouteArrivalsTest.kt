@@ -1,0 +1,519 @@
+package com.example
+
+import android.content.Context
+import android.os.Looper
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.IdelisDatabase
+import com.example.data.local.OpenDataCacheManager
+import com.example.data.local.PreferencesManager
+import com.example.data.model.AppUpdateCheckFrequency
+import com.example.data.model.DepartureComparison
+import com.example.data.model.DepartureStatus
+import com.example.data.model.GtfsStop
+import com.example.data.model.GtfsTheoreticalDeparture
+import com.example.data.model.TrafficRefreshFrequency
+import com.example.data.remote.GtfsDownloadService
+import com.example.data.remote.GtfsScheduleIndex
+import com.example.data.remote.IdelisExploreService
+import com.example.data.remote.IdelisSiriService
+import com.example.data.remote.IdelisWebScraperService
+import com.example.data.repository.IdelisRepository
+import com.example.data.repository.RouteStopsRepository
+import com.example.ui.components.RouteStopsModal
+import com.example.ui.screens.TransitBoardScreen
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.TransitBoardViewModel
+import kotlinx.coroutines.runBlocking
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.net.UnknownHostException
+import java.time.Duration
+import java.util.Calendar
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class TheoreticalAndRouteArrivalsTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private fun buildGtfsZipBytes(entries: Map<String, String>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            for ((name, content) in entries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    private fun fastSiriFailureService(): IdelisSiriService {
+        val client = OkHttpClient.Builder()
+            .addInterceptor { throw UnknownHostException("offline-siri") }
+            .build()
+        return IdelisSiriService(okHttpClient = client)
+    }
+
+    private fun fastExploreClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("[]".toResponseBody(null))
+                .build()
+        }
+        .build()
+
+    private fun pumpLooperUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val shadowMainLooper = shadowOf(Looper.getMainLooper())
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && !predicate()) {
+            shadowMainLooper.idleFor(Duration.ofMillis(60))
+            Thread.sleep(20L)
+        }
+        shadowMainLooper.idle()
+    }
+
+    @After
+    fun tearDown() {
+        GtfsScheduleIndex.resetForTesting()
+    }
+
+    @Test
+    fun `theoretical fallback triggers only when no live buses exist and never mixes into live buses`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("idelis_user_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = PreferencesManager(context).apply {
+            setUsageStatsEnabled(false)
+            saveAppUpdateCheckFrequency(AppUpdateCheckFrequency.NEVER)
+            saveTrafficRefreshFrequency(TrafficRefreshFrequency.NEVER)
+            saveLastGtfsSyncTimestamp(System.currentTimeMillis())
+        }
+        val db = IdelisDatabase.getInstance(context)
+        val cacheManager = OpenDataCacheManager(context)
+
+        val prevIcons = IdelisRepository.globalLineIconsMap
+        val prevRoutes = IdelisRepository.globalOfficialRoutesMap
+        val prevStops = IdelisRepository.globalDownloadedStopsCache
+        val prevServings = IdelisRepository.globalServingsByStopName
+
+        // Mode 0 = erreur réseau, Mode 1 = 200 OK avec 0 bus temps réel, Mode 2 = 200 OK avec 1 bus temps réel
+        var mode = 0
+        val webClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = chain.request().body as? FormBody
+                val req = (0 until (body?.size ?: 0)).firstOrNull { body?.name(it) == "requete" }?.let { body?.value(it) }
+                if (req == "stop_monitoring") {
+                    when (mode) {
+                        0 -> throw UnknownHostException("www.idelis.fr")
+                        1 -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""<div class="alert alert-info">Aucun passage en temps réel</div>""".toResponseBody(null))
+                            .build()
+                        else -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(
+                                """
+                                <div class="ligne-group">
+                                    <div class="row"><div class="col-12"><img class="picto-ligne" src="/fileadmin/user_upload/pictos/F.png" alt="Ligne F" /></div></div>
+                                    <div class="row"><div class="col-12"><span class="text-black-50">Direction: PAU Hôpital F. Mitterrand - Arrêt: Pôle Bosquet</span></div></div>
+                                    <div class="row"><div class="col-3 pr-1"><div class="p-1 text-center border rounded text-white bg-primary">4 min</div></div></div>
+                                </div>
+                                """.trimIndent().toResponseBody(null)
+                            )
+                            .build()
+                    }
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("".toResponseBody(null))
+                        .build()
+                }
+            }
+            .build()
+
+        try {
+            val repo = IdelisRepository(
+                database = db,
+                appContext = context,
+                preferencesManager = prefs,
+                siriService = fastSiriFailureService(),
+                exploreService = IdelisExploreService(fastExploreClient()),
+                gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
+                webScraperService = IdelisWebScraperService(client = webClient)
+            )
+            val stop = GtfsStop("ID_BOSQUET", "Pôle Bosquet", "Pôle Bosquet", 43.2951, -0.3698)
+
+            // 1. Idelis hors-service -> horaires théoriques avec drapeau prévision
+            mode = 0
+            val offlineResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
+            assertTrue(offlineResult.isError)
+            assertTrue(offlineResult.isTheoreticalFallback)
+            assertTrue(offlineResult.departures.isNotEmpty())
+            assertTrue(offlineResult.departures.all { !it.isRealTime && it.status == DepartureStatus.THEORETICAL_ONLY })
+
+            // 2. Idelis HTTP 200 mais 0 bus temps réel -> horaires théoriques avec drapeau prévision
+            mode = 1
+            val emptyLiveResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
+            assertFalse(emptyLiveResult.isError)
+            assertTrue(emptyLiveResult.isTheoreticalFallback)
+            assertTrue(emptyLiveResult.departures.isNotEmpty())
+            assertTrue(emptyLiveResult.departures.all { !it.isRealTime && it.status == DepartureStatus.THEORETICAL_ONLY })
+
+            // 3. Idelis retourne au moins 1 bus temps réel -> AUCUN horaire théorique mélangé
+            mode = 2
+            val liveResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
+            assertFalse(liveResult.isError)
+            assertFalse(liveResult.isTheoreticalFallback)
+            assertEquals(1, liveResult.departures.size)
+            assertTrue(liveResult.departures.all { it.isRealTime })
+        } finally {
+            cacheManager.clearAll()
+            IdelisRepository.globalLineIconsMap = prevIcons
+            IdelisRepository.globalOfficialRoutesMap = prevRoutes
+            IdelisRepository.globalDownloadedStopsCache = prevStops
+            IdelisRepository.globalServingsByStopName = prevServings
+        }
+    }
+
+    @Test
+    fun `buildTheoreticalOnlyDepartures ignores earlier same-hour past times instead of marking them imminent`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PreferencesManager(context).apply { setUsageStatsEnabled(false) }
+        val db = IdelisDatabase.getInstance(context)
+        val repo = IdelisRepository(
+            database = db,
+            appContext = context,
+            preferencesManager = prefs,
+            siriService = fastSiriFailureService(),
+            exploreService = IdelisExploreService(fastExploreClient()),
+            gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
+            webScraperService = IdelisWebScraperService(client = fastExploreClient())
+        )
+
+        val nowCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.MARCH)
+            set(Calendar.DAY_OF_MONTH, 10)
+            set(Calendar.HOUR_OF_DAY, 14)
+            set(Calendar.MINUTE, 30)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        val gtfsList = listOf(
+            GtfsTheoreticalDeparture(
+                stopId = "S1",
+                stopName = "Pôle Bosquet",
+                routeId = "F",
+                routeShortName = "F",
+                routeLongName = "Fébus",
+                routeColor = "F18700",
+                routeTextColor = "121212",
+                tripHeadsign = "PAU Hôpital F. Mitterrand",
+                departureTime = "14:05:00" // déjà passé de 25 min
+            ),
+            GtfsTheoreticalDeparture(
+                stopId = "S1",
+                stopName = "Pôle Bosquet",
+                routeId = "F",
+                routeShortName = "F",
+                routeLongName = "Fébus",
+                routeColor = "F18700",
+                routeTextColor = "121212",
+                tripHeadsign = "PAU Hôpital F. Mitterrand",
+                departureTime = "14:42:00" // dans 12 min
+            )
+        )
+
+        val built = repo.buildTheoreticalOnlyDepartures(gtfsList = gtfsList, nowCal = nowCal)
+        assertEquals(1, built.size)
+        assertEquals("14:42", built.first().aimedDepartureTimeFormatted)
+        assertEquals(12L, built.first().minutesUntilDeparture)
+        assertFalse(built.first().isRealTime)
+        assertEquals(DepartureStatus.THEORETICAL_ONLY, built.first().status)
+    }
+
+    @Test
+    fun `TransitBoardScreen renders theoretical forecast banner only when fallback active and hides it with live bus`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("idelis_user_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = PreferencesManager(context).apply {
+            setUsageStatsEnabled(false)
+            saveAppUpdateCheckFrequency(AppUpdateCheckFrequency.NEVER)
+            saveTrafficRefreshFrequency(TrafficRefreshFrequency.NEVER)
+            saveLastGtfsSyncTimestamp(System.currentTimeMillis())
+        }
+        val db = IdelisDatabase.getInstance(context)
+        val cacheManager = OpenDataCacheManager(context)
+
+        val returnLiveBus = AtomicBoolean(false)
+        val mockWebClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = chain.request().body as? FormBody
+                val req = (0 until (body?.size ?: 0)).firstOrNull { body?.name(it) == "requete" }?.let { body?.value(it) }
+                if (req == "stop_monitoring") {
+                    if (!returnLiveBus.get()) {
+                        throw UnknownHostException("idelis-down")
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            <div class="ligne-group">
+                                <div class="row"><div class="col-12"><img class="picto-ligne" src="/fileadmin/user_upload/pictos/F.png" alt="Ligne F" /></div></div>
+                                <div class="row"><div class="col-12"><span class="text-black-50">Direction: PAU Hôpital F. Mitterrand - Arrêt: Pôle Bosquet</span></div></div>
+                                <div class="row"><div class="col-3 pr-1"><div class="p-1 text-center border rounded text-white bg-primary">6 min</div></div></div>
+                            </div>
+                            """.trimIndent().toResponseBody(null)
+                        )
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("".toResponseBody(null))
+                        .build()
+                }
+            }
+            .build()
+
+        var viewModel: TransitBoardViewModel? = null
+        try {
+            val repo = IdelisRepository(
+                database = db,
+                appContext = context,
+                preferencesManager = prefs,
+                siriService = fastSiriFailureService(),
+                exploreService = IdelisExploreService(fastExploreClient()),
+                gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
+                webScraperService = IdelisWebScraperService(client = mockWebClient)
+            )
+            viewModel = TransitBoardViewModel(repo, prefs)
+
+            composeTestRule.setContent {
+                MyApplicationTheme(darkTheme = false) {
+                    TransitBoardScreen(
+                        viewModel = viewModel!!,
+                        effectiveDarkTheme = false
+                    )
+                }
+            }
+
+            pumpLooperUntil {
+                !viewModel!!.uiState.value.isLoading && viewModel!!.uiState.value.departures.isNotEmpty()
+            }
+            composeTestRule.waitForIdle()
+
+            // En mode repli théorique : la bannière prévisions théoriques est affichée
+            assertTrue(viewModel!!.uiState.value.isTheoreticalFallback)
+            composeTestRule.onNodeWithTag("theoretical_forecast_banner").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Prévisions — Horaires théoriques").assertIsDisplayed()
+
+            // Lorsque le temps réel revient : la bannière prévisions disparaît
+            returnLiveBus.set(true)
+            viewModel!!.refreshDepartures(isManual = true, forceRefresh = true)
+            pumpLooperUntil {
+                !viewModel!!.uiState.value.isManualRefreshing && !viewModel!!.uiState.value.isTheoreticalFallback
+            }
+            composeTestRule.waitForIdle()
+
+            assertFalse(viewModel!!.uiState.value.isTheoreticalFallback)
+            assertEquals(0, composeTestRule.onAllNodesWithTag("theoretical_forecast_banner").fetchSemanticsNodes().size)
+        } finally {
+            viewModel?.onClearedForTesting()
+            cacheManager.clearAll()
+        }
+    }
+
+    @Test
+    fun `RouteStopsRepository matches the exact bus trip and propagates delay to next-stop arrival times`() {
+        val targetCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.MARCH)
+            set(Calendar.DAY_OF_MONTH, 10) // Mardi
+            set(Calendar.HOUR_OF_DAY, 10)
+            set(Calendar.MINUTE, 10)
+            set(Calendar.SECOND, 0)
+        }
+
+        val zipBytes = buildGtfsZipBytes(
+            mapOf(
+                "routes.txt" to """
+                    route_id,route_short_name,route_long_name,route_color,route_text_color
+                    R_F,F,Fébus,F18700,121212
+                """.trimIndent(),
+                "stops.txt" to """
+                    stop_id,stop_name
+                    S1,PAU Gare de Pau
+                    S2,Barthou - Beaumont
+                    S3,Pôle Bosquet
+                    S4,Les Halles - Despourrins
+                    S5,PAU Hôpital F. Mitterrand
+                """.trimIndent(),
+                "calendar.txt" to """
+                    service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+                    SRV_SEM,1,1,1,1,1,0,0,20260101,20261231
+                """.trimIndent(),
+                "trips.txt" to """
+                    route_id,service_id,trip_id,trip_headsign,direction_id
+                    R_F,SRV_SEM,TRIP_1015,PAU Hôpital F. Mitterrand,0
+                    R_F,SRV_SEM,TRIP_1100,PAU Hôpital F. Mitterrand,0
+                """.trimIndent(),
+                "stop_times.txt" to """
+                    trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                    TRIP_1015,10:08:00,10:08:00,S1,1
+                    TRIP_1015,10:11:00,10:11:00,S2,2
+                    TRIP_1015,10:15:00,10:15:00,S3,3
+                    TRIP_1015,10:20:00,10:20:00,S4,4
+                    TRIP_1015,10:27:00,10:27:00,S5,5
+                    TRIP_1100,10:52:00,10:52:00,S1,1
+                    TRIP_1100,10:55:00,10:55:00,S2,2
+                    TRIP_1100,11:00:00,11:00:00,S3,3
+                    TRIP_1100,11:06:00,11:06:00,S4,4
+                    TRIP_1100,11:14:00,11:14:00,S5,5
+                """.trimIndent()
+            )
+        )
+
+        val snapshot = GtfsScheduleIndex.updateFromZipBytes(zipBytes, targetCal)
+        assertNotNull(snapshot)
+
+        val repo = RouteStopsRepository()
+
+        // 1. Bus de 10:15 en temps réel avec +3 min de retard -> le bon bus (TRIP_1015) doit être choisi et décalé de +3 min
+        val delayed1015 = DepartureComparison(
+            id = "live_f_1015",
+            lineRef = "F",
+            lineName = "Fébus",
+            destinationName = "PAU Hôpital F. Mitterrand",
+            routeColorHex = "F18700",
+            routeTextColorHex = "121212",
+            aimedDepartureTimeFormatted = "10:15",
+            expectedDepartureTimeFormatted = "10:18",
+            delayMinutes = 3,
+            status = DepartureStatus.DELAYED,
+            isRealTime = true,
+            minutesUntilDeparture = 8L,
+            comparisonLabel = "10:15 -> 10:18"
+        )
+
+        val detailDelayed = repo.getRouteDetail(
+            departure = delayed1015,
+            currentStopName = "Pôle Bosquet",
+            isTerminusAtTop = false
+        )
+        assertEquals(5, detailDelayed.totalStopsCount)
+        val bySeqDelayed = detailDelayed.stops.associateBy { it.sequenceIndex }
+
+        // Arrêts déjà passés avant l'arrêt actuel : pas d'heure d'arrivée
+        assertTrue(bySeqDelayed[1]!!.isPassedBeforeCurrent)
+        assertNull(bySeqDelayed[1]!!.arrivalTimeFormatted)
+        assertTrue(bySeqDelayed[2]!!.isPassedBeforeCurrent)
+        assertNull(bySeqDelayed[2]!!.arrivalTimeFormatted)
+
+        // Arrêt actuel et prochains arrêts : heures du TRIP_1015 décalées de +3 min
+        assertTrue(bySeqDelayed[3]!!.isCurrentStop)
+        assertEquals("10:18", bySeqDelayed[3]!!.arrivalTimeFormatted)
+        assertTrue(bySeqDelayed[3]!!.isArrivalRealTime)
+
+        assertEquals("10:23", bySeqDelayed[4]!!.arrivalTimeFormatted)
+        assertTrue(bySeqDelayed[4]!!.isArrivalRealTime)
+
+        assertEquals("10:30", bySeqDelayed[5]!!.arrivalTimeFormatted)
+        assertTrue(bySeqDelayed[5]!!.isArrivalRealTime)
+
+        // 2. Bus de 11:00 en prévision théorique -> doit cibler TRIP_1100 sans décalage temps réel
+        val theo1100 = DepartureComparison(
+            id = "theo_f_1100",
+            lineRef = "F",
+            lineName = "Fébus",
+            destinationName = "PAU Hôpital F. Mitterrand",
+            routeColorHex = "F18700",
+            routeTextColorHex = "121212",
+            aimedDepartureTimeFormatted = "11:00",
+            expectedDepartureTimeFormatted = "11:00",
+            delayMinutes = 0,
+            status = DepartureStatus.THEORETICAL_ONLY,
+            isRealTime = false,
+            minutesUntilDeparture = 50L,
+            comparisonLabel = "Prévision théorique • 11:00"
+        )
+
+        val detailTheo = repo.getRouteDetail(
+            departure = theo1100,
+            currentStopName = "Pôle Bosquet",
+            isTerminusAtTop = false
+        )
+        val bySeqTheo = detailTheo.stops.associateBy { it.sequenceIndex }
+        assertEquals("11:00", bySeqTheo[3]!!.arrivalTimeFormatted)
+        assertEquals("11:06", bySeqTheo[4]!!.arrivalTimeFormatted)
+        assertEquals("11:14", bySeqTheo[5]!!.arrivalTimeFormatted)
+        assertFalse(bySeqTheo[4]!!.isArrivalRealTime)
+
+        // 3. Vérification visuelle dans RouteStopsModal : affichage des horaires des prochains arrêts
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                RouteStopsModal(
+                    routeDetail = detailDelayed,
+                    currentStopName = "Pôle Bosquet",
+                    isDarkTheme = false,
+                    onStopSelected = {},
+                    onDismissRequest = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("stop_arrival_time_3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("10:18").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_4").assertIsDisplayed()
+        composeTestRule.onNodeWithText("10:23").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_5").assertIsDisplayed()
+        composeTestRule.onNodeWithText("10:30").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_1").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_2").fetchSemanticsNodes().size)
+    }
+}

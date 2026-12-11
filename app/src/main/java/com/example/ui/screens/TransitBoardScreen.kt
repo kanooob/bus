@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -412,7 +413,17 @@ fun TransitBoardScreen(
                             .testTag("departures_list"),
                         contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
-                        if (!uiState.departuresErrorMessage.isNullOrBlank()) {
+                        if (uiState.isTheoreticalFallback && uiState.departures.isNotEmpty()) {
+                            item(key = "theoretical_forecast_banner") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                    TheoreticalForecastBanner(
+                                        errorMessage = uiState.departuresErrorMessage,
+                                        isDarkTheme = effectiveDarkTheme,
+                                        onRetry = { viewModel.refreshDepartures(isManual = true, forceRefresh = true) }
+                                    )
+                                }
+                            }
+                        } else if (!uiState.departuresErrorMessage.isNullOrBlank()) {
                             item(key = "departures_error_banner") {
                                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                                     DeparturesErrorBanner(
@@ -676,6 +687,82 @@ private fun DeparturesErrorBanner(
                 Text(
                     text = "Réessayer",
                     color = contentColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TheoreticalForecastBanner(
+    errorMessage: String?,
+    isDarkTheme: Boolean,
+    onRetry: () -> Unit
+) {
+    val containerColor = if (isDarkTheme) Color(0xFF282012) else Color(0xFFFFFBEB)
+    val borderColor = if (isDarkTheme) Color(0xFFFBBF24).copy(alpha = 0.35f) else Color(0xFFF59E0B).copy(alpha = 0.45f)
+    val accentColor = if (isDarkTheme) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val titleColor = if (isDarkTheme) Color(0xFFFEF3C7) else Color(0xFF78350F)
+    val bodyColor = if (isDarkTheme) Color(0xFFE2E8F0) else Color(0xFF475569)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(containerColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("theoretical_forecast_banner")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Default.Schedule,
+                contentDescription = "Prévisions théoriques",
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Prévisions — Horaires théoriques",
+                color = titleColor,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = if (!errorMessage.isNullOrBlank()) {
+                "Temps réel Idelis indisponible ($errorMessage). Les horaires affichés sont des prévisions théoriques."
+            } else {
+                "Aucun bus en temps réel disponible actuellement. Les horaires affichés sont des prévisions théoriques."
+            },
+            color = bodyColor,
+            style = MaterialTheme.typography.bodySmall,
+            lineHeight = 16.sp
+        )
+        if (!errorMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("retry_departures_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Réessayer",
+                    color = accentColor,
                     fontWeight = FontWeight.Bold
                 )
             }

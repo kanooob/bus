@@ -811,15 +811,20 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                         } else {
                             emptyList()
                         }
-                        widgetDepartures = filterDeparturesForConfig(fallbackAll, config.filteredLines)
-                            .take(IdelisWidgetPreferences.MAX_WIDGET_DEPARTURES)
-                        statusForWidget = if (widgetDepartures.isNotEmpty()) {
-                            "Hors ligne (cache) • $updatedTimeStr$filterBadge"
+                        if (fallbackAll.isNotEmpty()) {
+                            widgetDepartures = filterDeparturesForConfig(fallbackAll, config.filteredLines)
+                                .take(IdelisWidgetPreferences.MAX_WIDGET_DEPARTURES)
+                            statusForWidget = "Hors ligne (cache) • $updatedTimeStr$filterBadge"
+                        } else if (departuresResult.departures.isNotEmpty()) {
+                            widgetDepartures = filterDeparturesForConfig(departuresResult.departures, config.filteredLines)
+                                .take(IdelisWidgetPreferences.MAX_WIDGET_DEPARTURES)
+                            statusForWidget = "Prévisions (théorique) • $updatedTimeStr$filterBadge"
                         } else {
-                            "Erreur réseau • $updatedTimeStr$filterBadge"
+                            widgetDepartures = emptyList()
+                            statusForWidget = "Erreur réseau • $updatedTimeStr$filterBadge"
                         }
                         emptyText = when {
-                            config.filteredLines.isNotEmpty() && fallbackAll.isNotEmpty() ->
+                            config.filteredLines.isNotEmpty() && (fallbackAll.isNotEmpty() || departuresResult.departures.isNotEmpty()) ->
                                 "Aucun départ pour les lignes ${sortedFilterLines.joinToString(", ")}"
                             !departuresResult.errorMessage.isNullOrBlank() ->
                                 departuresResult.errorMessage
@@ -831,13 +836,19 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                         val allDepartures = departuresResult.departures
                         val filteredDepartures = filterDeparturesForConfig(allDepartures, config.filteredLines)
                         widgetDepartures = filteredDepartures.take(IdelisWidgetPreferences.MAX_WIDGET_DEPARTURES)
-                        IdelisWidgetPreferences.saveWidgetDeparturesSnapshot(
-                            context = context,
-                            appWidgetId = appWidgetId,
-                            stopId = effectiveStopId,
-                            departures = widgetDepartures
-                        )
-                        statusForWidget = effectiveStatus
+                        if (!departuresResult.isTheoreticalFallback) {
+                            IdelisWidgetPreferences.saveWidgetDeparturesSnapshot(
+                                context = context,
+                                appWidgetId = appWidgetId,
+                                stopId = effectiveStopId,
+                                departures = widgetDepartures
+                            )
+                        }
+                        statusForWidget = if (departuresResult.isTheoreticalFallback) {
+                            "Prévisions (théorique) • $updatedTimeStr$filterBadge"
+                        } else {
+                            effectiveStatus
+                        }
                         emptyText = when {
                             config.filteredLines.isNotEmpty() && allDepartures.isNotEmpty() ->
                                 "Aucun départ pour les lignes ${sortedFilterLines.joinToString(", ")}"

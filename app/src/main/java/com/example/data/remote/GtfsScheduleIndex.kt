@@ -25,9 +25,18 @@ object GtfsScheduleIndex {
     private const val TAG = "GtfsScheduleIndex"
     val PARIS_TZ: TimeZone = TimeZone.getTimeZone("Europe/Paris")
 
+    data class ScheduledTripTimes(
+        val tripId: String,
+        val patternIndex: Int,
+        val isActive: Boolean,
+        val arrivalMinutes: IntArray,
+        val departureMinutes: IntArray
+    )
+
     data class RouteDirectionStops(
         val headsign: String,
-        val stopPatterns: List<List<String>>
+        val stopPatterns: List<List<String>>,
+        val scheduledTrips: List<ScheduledTripTimes> = emptyList()
     )
 
     data class Snapshot(
@@ -66,8 +75,25 @@ object GtfsScheduleIndex {
     private data class TripStopPoint(
         val sequence: Int,
         val rowOrder: Int,
-        val stopName: String
+        val stopName: String,
+        val arrivalTime: String,
+        val departureTime: String
     )
+
+    internal fun parseTimeToMinutesOfDay(raw: String): Int? {
+        val clean = raw.trim()
+        if (clean.isBlank()) return null
+        val parts = clean.split(":")
+        val h = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: return null
+        val m = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return null
+        if (h < 0 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    internal fun formatMinutesOfDay(totalMinutes: Int): String {
+        val mod = ((totalMinutes % 1440) + 1440) % 1440
+        return String.format(Locale.FRANCE, "%02d:%02d", mod / 60, mod % 60)
+    }
 
     @Volatile
     var current: Snapshot? = null
@@ -382,6 +408,10 @@ object GtfsScheduleIndex {
                                                 val stopId = parts[stopIdx].trim()
                                                 val stopMeta = stopsMap[stopId]
                                                 if (stopMeta != null) {
+                                                    val rawArr = if (arrIdx in parts.indices) parts[arrIdx].trim() else ""
+                                                    val rawDepCol = if (depIdx in parts.indices) parts[depIdx].trim() else ""
+                                                    val effectiveArr = rawArr.ifBlank { rawDepCol }
+                                                    val effectiveDep = rawDepCol.ifBlank { rawArr }
                                                     if (trip.collectRouteStops) {
                                                         val seq = if (seqIdx in parts.indices) {
                                                             parts[seqIdx].trim().toIntOrNull() ?: Int.MAX_VALUE
@@ -390,7 +420,15 @@ object GtfsScheduleIndex {
                                                         }
                                                         tripStopPoints
                                                             .getOrPut(tripId) { ArrayList(24) }
-                                                            .add(TripStopPoint(seq, rowOrder++, stopMeta.stopName))
+                                                            .add(
+                                                                TripStopPoint(
+                                                                    sequence = seq,
+                                                                    rowOrder = rowOrder++,
+                                                                    stopName = stopMeta.stopName,
+                                                                    arrivalTime = effectiveArr,
+                                                                    departureTime = effectiveDep
+                                                                )
+                                                            )
                                                     }
                                                     if (trip.isActive) {
                                                         val rawDep = when {
@@ -472,6 +510,15 @@ object GtfsScheduleIndex {
         }
     }
 
+    private data class TripPatternSchedule(
+        val tripId: String,
+        val isActive: Boolean,
+        val stops: List<String>,
+        val signature: String,
+        val arrivalMinutes: IntArray,
+        val departureMinutes: IntArray
+    )
+
     private fun buildRouteDirectionsByLine(
         tripsMap: Map<String, TripMeta>,
         routesMap: Map<String, RouteMeta>,
@@ -480,7 +527,7 @@ object GtfsScheduleIndex {
         if (tripStopPoints.isEmpty()) return emptyMap()
 
         // Regrouper par (code ligne normalisé, direction/headsign)
-        val grouped = HashMap<String, MutableMap<String, MutableList<List<String>>>>()
+        val grouped = HashMap<String, MutableMap<String, MutableList<TripPatternSchedule>>>()
         val displayHeadsigns = HashMap<String, String>()
         val rawRouteIdsByLine = HashMap<String, MutableSet<String>>()
 
@@ -490,13 +537,31 @@ object GtfsScheduleIndex {
             val sorted = points.sortedWith(compareBy<TripStopPoint>({ it.sequence }, { it.rowOrder }))
 
             val orderedClean = ArrayList<String>(sorted.size)
+            val orderedArrMins = ArrayList<Int>(sorted.size)
+            val orderedDepMins = ArrayList<Int>(sorted.size)
             var prevCanon: String? = null
             for (pt in sorted) {
                 val cleaned = cleanStopNameForRouteDisplay(pt.stopName)
                 val canon = IdelisRepository.getCanonicalStopName(cleaned).lowercase(Locale.ROOT)
+                val arrMin = parseTimeToMinutesOfDay(pt.arrivalTime)
+                    ?: parseTimeToMinutesOfDay(pt.departureTime)
+                    ?: -1
+                val depMin = parseTimeToMinutesOfDay(pt.departureTime)
+                    ?: parseTimeToMinutesOfDay(pt.arrivalTime)
+                    ?: -1
                 if (canon != prevCanon) {
                     orderedClean.add(cleaned)
+                    orderedArrMins.add(arrMin)
+                    orderedDepMins.add(depMin)
                     prevCanon = canon
+                } else if (orderedClean.isNotEmpty()) {
+                    val lastIdx = orderedClean.lastIndex
+                    if (orderedArrMins[lastIdx] < 0 && arrMin >= 0) {
+                        orderedArrMins[lastIdx] = arrMin
+                    }
+                    if (depMin >= 0) {
+                        orderedDepMins[lastIdx] = depMin
+                    }
                 }
             }
             if (orderedClean.isEmpty()) continue
@@ -515,30 +580,62 @@ object GtfsScheduleIndex {
             val dirNormKey = "${lineKey}|${headsign.lowercase(Locale.ROOT)}$dirSuffix"
             displayHeadsigns.putIfAbsent(dirNormKey, headsign)
 
+            val signature = orderedClean.joinToString("|") {
+                IdelisRepository.getCanonicalStopName(it).lowercase(Locale.ROOT)
+            }
             val dirMap = grouped.getOrPut(lineKey) { LinkedHashMap() }
-            dirMap.getOrPut(dirNormKey) { mutableListOf() }.add(orderedClean)
+            dirMap.getOrPut(dirNormKey) { mutableListOf() }.add(
+                TripPatternSchedule(
+                    tripId = tripId,
+                    isActive = trip.isActive,
+                    stops = orderedClean,
+                    signature = signature,
+                    arrivalMinutes = orderedArrMins.toIntArray(),
+                    departureMinutes = orderedDepMins.toIntArray()
+                )
+            )
         }
 
         val result = HashMap<String, List<RouteDirectionStops>>()
         for ((lineKey, dirMap) in grouped) {
-            val dirList = dirMap.entries.mapNotNull { (dirNormKey, rawPatterns) ->
+            val dirList = dirMap.entries.mapNotNull { (dirNormKey, tripSchedules) ->
                 val headsign = displayHeadsigns[dirNormKey] ?: return@mapNotNull null
                 val uniquePatterns = LinkedHashMap<String, List<String>>()
-                for (pattern in rawPatterns) {
-                    val signature = pattern.joinToString("|") {
-                        IdelisRepository.getCanonicalStopName(it).lowercase(Locale.ROOT)
-                    }
-                    val existing = uniquePatterns[signature]
-                    if (existing == null || pattern.size > existing.size) {
-                        uniquePatterns[signature] = pattern
+                for (ts in tripSchedules) {
+                    val existing = uniquePatterns[ts.signature]
+                    if (existing == null || ts.stops.size > existing.size) {
+                        uniquePatterns[ts.signature] = ts.stops
                     }
                 }
-                val sortedPatterns = uniquePatterns.values
-                    .sortedByDescending { it.size }
-                    .take(24)
+                val sortedEntries = uniquePatterns.entries
+                    .sortedByDescending { it.value.size }
+                    .take(64)
+                val patternIndexBySig = HashMap<String, Int>(sortedEntries.size)
+                val sortedPatterns = ArrayList<List<String>>(sortedEntries.size)
+                sortedEntries.forEachIndexed { idx, entry ->
+                    patternIndexBySig[entry.key] = idx
+                    sortedPatterns.add(entry.value)
+                }
+
+                val scheduledTrips = tripSchedules.mapNotNull { ts ->
+                    val pIdx = patternIndexBySig[ts.signature] ?: return@mapNotNull null
+                    ScheduledTripTimes(
+                        tripId = ts.tripId,
+                        patternIndex = pIdx,
+                        isActive = ts.isActive,
+                        arrivalMinutes = ts.arrivalMinutes,
+                        departureMinutes = ts.departureMinutes
+                    )
+                }.sortedBy { trip ->
+                    trip.departureMinutes.firstOrNull { it >= 0 }
+                        ?: trip.arrivalMinutes.firstOrNull { it >= 0 }
+                        ?: Int.MAX_VALUE
+                }
+
                 RouteDirectionStops(
                     headsign = headsign,
-                    stopPatterns = sortedPatterns
+                    stopPatterns = sortedPatterns,
+                    scheduledTrips = scheduledTrips
                 )
             }
             if (dirList.isNotEmpty()) {
