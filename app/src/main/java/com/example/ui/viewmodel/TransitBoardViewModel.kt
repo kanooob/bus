@@ -308,14 +308,17 @@ class TransitBoardViewModel(
                         )
                     }
                 }
-                val refreshedRouteDetail = current.selectedDepartureForRouteDetail?.let { openDep ->
+                val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { prevOpen ->
+                    reenriched.firstOrNull { it.id == prevOpen.id } ?: prevOpen
+                }
+                val refreshedRouteDetail = refreshedOpenDep?.let { openDep ->
                     val currentStopName = current.selectedStop?.stopName ?: "Pôle Bosquet"
                     val gtfsStillPending = shouldSyncGtfsNow && com.example.data.remote.GtfsScheduleIndex.current == null
                     repository.getRouteDetail(
                         departure = openDep,
                         currentStopName = currentStopName,
                         chosenDirection = openDep.destinationName,
-                        isTerminusAtTop = true,
+                        isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
                         isLoadingStops = gtfsStillPending
                     )
                 }
@@ -323,6 +326,7 @@ class TransitBoardViewModel(
                     departures = reenriched,
                     filteredDepartures = reenrichedFiltered,
                     notServedEntries = reenrichedNotServed,
+                    selectedDepartureForRouteDetail = refreshedOpenDep,
                     selectedRouteDetail = refreshedRouteDetail ?: current.selectedRouteDetail,
                     isDownloadingData = false,
                     downloadStatus = if (result.isSuccess) {
@@ -1238,13 +1242,14 @@ class TransitBoardViewModel(
 
                 fun updateModalIfStillOpen(stillLoading: Boolean, errorMessage: String? = null) {
                     val stateNow = _uiState.value
-                    if (stateNow.selectedDepartureForRouteDetail?.id != departure.id) return
+                    val activeDep = stateNow.selectedDepartureForRouteDetail ?: return
+                    if (activeDep.id != departure.id) return
                     val stopName = stateNow.selectedStop?.stopName ?: "Pôle Bosquet"
                     val updated = repository.getRouteDetail(
-                        departure = departure,
+                        departure = activeDep,
                         currentStopName = stopName,
-                        chosenDirection = departure.destinationName,
-                        isTerminusAtTop = true,
+                        chosenDirection = activeDep.destinationName,
+                        isTerminusAtTop = stateNow.selectedRouteDetail?.isTerminusAtTop ?: true,
                         isLoadingStops = stillLoading
                     ).let { detail ->
                         if (!stillLoading && detail.stops.isEmpty() && !errorMessage.isNullOrBlank()) {
@@ -1517,6 +1522,27 @@ class TransitBoardViewModel(
                     } else {
                         currentStop
                     }
+                    val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { openDep ->
+                        val normOpenDir = IdelisRepository.normalizeDirection(openDep.destinationName)
+                        result.departures.firstOrNull { it.id == openDep.id }
+                            ?: result.departures.firstOrNull {
+                                it.lineRef.equals(openDep.lineRef, ignoreCase = true) &&
+                                    IdelisRepository.normalizeDirection(it.destinationName) == normOpenDir &&
+                                    kotlin.math.abs(it.minutesUntilDeparture - openDep.minutesUntilDeparture) <= 2
+                            }
+                    }
+                    val updatedOpenRouteDetail = refreshedOpenDep?.let { latestDep ->
+                        val stopName = refreshedSelectedStop?.stopName ?: "Pôle Bosquet"
+                        val gtfsStillPending = com.example.data.remote.GtfsScheduleIndex.current == null &&
+                            current.selectedRouteDetail?.isLoadingStops == true
+                        repository.getRouteDetail(
+                            departure = latestDep,
+                            currentStopName = stopName,
+                            chosenDirection = latestDep.destinationName,
+                            isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
+                            isLoadingStops = gtfsStillPending
+                        )
+                    }
                     current.copy(
                         selectedStop = refreshedSelectedStop,
                         departures = result.departures,
@@ -1533,7 +1559,9 @@ class TransitBoardViewModel(
                         secondsUntilRefresh = nextInterval,
                         isStopNotServed = result.isStopNotServed,
                         notServedMessage = result.notServedMessage,
-                        notServedEntries = result.notServedEntries
+                        notServedEntries = result.notServedEntries,
+                        selectedDepartureForRouteDetail = refreshedOpenDep ?: current.selectedDepartureForRouteDetail,
+                        selectedRouteDetail = updatedOpenRouteDetail ?: current.selectedRouteDetail
                     )
                 }
             } catch (e: Exception) {
@@ -1613,26 +1641,40 @@ class TransitBoardViewModel(
             }
 
             _uiState.update { current ->
-                val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures)
+                val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
                 val currentFilter = current.selectedLineFilter
                 val reenrichedFiltered = if (currentFilter != null) {
                     reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
                 } else {
                     reenriched
                 }
-                val refreshedRouteDetail = current.selectedDepartureForRouteDetail?.let { openDep ->
+                val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+                current.selectedStop?.stopId?.let { stopId ->
+                    stopUiCache[stopId]?.let { (_, cachedRes) ->
+                        stopUiCache[stopId] = System.currentTimeMillis() to cachedRes.copy(
+                            departures = reenriched,
+                            notServedEntries = reenrichedNotServed
+                        )
+                    }
+                }
+                val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { prevOpen ->
+                    reenriched.firstOrNull { it.id == prevOpen.id } ?: prevOpen
+                }
+                val refreshedRouteDetail = refreshedOpenDep?.let { openDep ->
                     val currentStopName = current.selectedStop?.stopName ?: "Pôle Bosquet"
                     repository.getRouteDetail(
                         departure = openDep,
                         currentStopName = currentStopName,
                         chosenDirection = openDep.destinationName,
-                        isTerminusAtTop = true
+                        isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
+                        isLoadingStops = false
                     )
                 }
                 current.copy(
                     departures = reenriched,
                     filteredDepartures = reenrichedFiltered,
-                    notServedEntries = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries),
+                    notServedEntries = reenrichedNotServed,
+                    selectedDepartureForRouteDetail = refreshedOpenDep,
                     selectedRouteDetail = refreshedRouteDetail ?: current.selectedRouteDetail,
                     isGtfsSyncing = false,
                     gtfsSyncReport = report,

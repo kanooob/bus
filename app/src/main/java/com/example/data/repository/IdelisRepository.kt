@@ -992,7 +992,24 @@ class IdelisRepository(
         isFirstSync: Boolean = false
     ): GtfsSyncReport = withContext(Dispatchers.IO) {
         gtfsSyncMutex.withLock {
-            val report = gtfsDownloadService.downloadAndProcessGtfsZip(zipUrl, isFirstSync = isFirstSync)
+            val syncStartedAtMs = System.currentTimeMillis()
+            val report = gtfsDownloadService.downloadAndProcessGtfsZip(
+                url = zipUrl,
+                isFirstSync = isFirstSync,
+                onZipIndexed = { bytes, snapshot ->
+                    val savedAtMs = System.currentTimeMillis().coerceAtLeast(syncStartedAtMs)
+                    if (snapshot != null) {
+                        if (globalWebPeriod == null) {
+                            globalCurrentPeriod = snapshot.activePeriod
+                        }
+                        if (snapshot.worksNotes.isNotEmpty()) {
+                            globalWorksAlerts = snapshot.worksNotes
+                        }
+                        globalGtfsUpdatedAtMs = savedAtMs
+                    }
+                    cacheManager?.saveGtfsZipBytes(bytes, savedAtMs)
+                }
+            )
             if (report.success) {
                 val now = System.currentTimeMillis()
                 if (globalWebPeriod == null) {
@@ -1043,29 +1060,33 @@ class IdelisRepository(
                     val stopsJob = async { ensureStopsCacheLoadedStatus(forceRefresh) }
                     val webPeriodJob = async { refreshCurrentPeriodFromWeb(forceRefresh) }
 
-                    val shouldDownloadGtfsPeriod = !skipGtfsZip && (
-                        forceRefresh ||
-                            GtfsScheduleIndex.current == null ||
-                            (System.currentTimeMillis() - globalGtfsUpdatedAtMs >= METADATA_CACHE_TTL_MS)
-                        )
-                    val gtfsJob = if (shouldDownloadGtfsPeriod) {
+                    val gtfsJob = if (!skipGtfsZip) {
                         async {
-                            val periodResult = exploreService.downloadGtfsZipAndDetectPeriod()
-                            if (periodResult.isSuccess) {
-                                val (period, works) = periodResult.getOrNull() ?: Pair(IdelisPeriod.VERTE, emptyList())
-                                if (globalWebPeriod == null) {
-                                    globalCurrentPeriod = period
+                            gtfsSyncMutex.withLock {
+                                hydrateScheduleAndStopsFromDiskIfNeeded()
+                                val needDownload = forceRefresh ||
+                                    GtfsScheduleIndex.current == null ||
+                                    (System.currentTimeMillis() - globalGtfsUpdatedAtMs >= METADATA_CACHE_TTL_MS)
+                                if (!needDownload) {
+                                    return@withLock null
                                 }
-                                globalWorksAlerts = works
-                                val now = System.currentTimeMillis()
-                                globalGtfsUpdatedAtMs = now
-                                GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
-                                    cacheManager?.saveGtfsZipBytes(bytes, now)
+                                val periodResult = exploreService.downloadGtfsZipAndDetectPeriod()
+                                if (periodResult.isSuccess) {
+                                    val (period, works) = periodResult.getOrNull() ?: Pair(IdelisPeriod.VERTE, emptyList())
+                                    if (globalWebPeriod == null) {
+                                        globalCurrentPeriod = period
+                                    }
+                                    globalWorksAlerts = works
+                                    val now = System.currentTimeMillis()
+                                    globalGtfsUpdatedAtMs = now
+                                    GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
+                                        cacheManager?.saveGtfsZipBytes(bytes, now)
+                                    }
+                                    Log.d(TAG, "Période Idelis active : ${getCurrentPeriod().label} - ${works.size} travaux détectés")
+                                    null
+                                } else {
+                                    periodResult.exceptionOrNull()
                                 }
-                                Log.d(TAG, "Période Idelis active : ${getCurrentPeriod().label} - ${works.size} travaux détectés")
-                                null
-                            } else {
-                                periodResult.exceptionOrNull()
                             }
                         }
                     } else null
@@ -1103,23 +1124,149 @@ class IdelisRepository(
         stop: GtfsStop? = null
     ): List<DepartureComparison> {
         if (departures.isEmpty()) return departures
+
+        val realGtfsDepartures = if (stop != null && GtfsScheduleIndex.current != null) {
+            GtfsScheduleIndex.getDeparturesForStop(stop.stopName, stop.parentStation)
+        } else {
+            emptyList()
+        }
+        val gtfsByLine = if (realGtfsDepartures.isNotEmpty()) {
+            val map = HashMap<String, MutableList<GtfsTheoreticalDeparture>>()
+            for (theo in realGtfsDepartures) {
+                for (alias in GtfsScheduleIndex.buildLineCodeAliases(theo.routeShortName)) {
+                    map.getOrPut(alias) { mutableListOf() }.add(theo)
+                }
+            }
+            map
+        } else {
+            emptyMap()
+        }
+        val normalizedDirCache = HashMap<String, String>(16)
+        fun fastNormDir(raw: String): String =
+            normalizedDirCache.getOrPut(raw) { normalizeDirection(raw) }
+        val nowCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ)
+
         return departures.map { dep ->
-            val route = globalOfficialRoutesMap[dep.lineRef.uppercase()] ?: officialRoutesMap[dep.lineRef.uppercase()]
+            val depAliases = GtfsScheduleIndex.buildLineCodeAliases(dep.lineRef)
+            val depLineKey = depAliases.firstOrNull {
+                !it.startsWith("LIGNE") && !it.startsWith("CHRONOBUS") && !it.startsWith("TEMPORIS")
+            } ?: dep.lineRef.trim()
+                .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
+                .uppercase(Locale.ROOT)
+            val route = depAliases.firstNotNullOfOrNull { alias ->
+                globalOfficialRoutesMap[alias] ?: officialRoutesMap[alias]
+            } ?: globalOfficialRoutesMap[depLineKey] ?: officialRoutesMap[depLineKey]
             val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: dep.routeColorHex
             val textHex = computeContrastTextHex(colorHex)
             val resolvedIcon = resolveLineIconUrl(dep.lineRef) ?: dep.iconUrl
 
+            var matchedTheoForQuai: GtfsTheoreticalDeparture? = null
+            var gtfsDirMatches: List<GtfsTheoreticalDeparture> = emptyList()
+            var updatedAimed = dep.aimedDepartureTimeFormatted
+            var updatedDelay = dep.delayMinutes
+            var updatedStatus = dep.status
+            var updatedLabel = dep.comparisonLabel
+            var updatedIndeterminate = dep.isDelayIndeterminate
+            var updatedRawDelay = dep.rawDelayMinutes
+            var updatedHasRealGtfsMatch = dep.hasRealGtfsMatch
+
+            if (dep.isRealTime && !dep.hasRealGtfsMatch && gtfsByLine.isNotEmpty()) {
+                val lineMatches = depAliases.flatMap { alias -> gtfsByLine[alias].orEmpty() }.distinct()
+                val cleanDest = dep.destinationName.replace(Regex("""\s*\(Quai\s+[^)]+\)\s*$""", RegexOption.IGNORE_CASE), "").trim()
+                val depDirNorm = fastNormDir(cleanDest)
+                gtfsDirMatches = if (depDirNorm.isNotEmpty() && lineMatches.isNotEmpty()) {
+                    lineMatches.filter {
+                        val theoNorm = fastNormDir(it.tripHeadsign)
+                        theoNorm.isNotEmpty() && (theoNorm.contains(depDirNorm) || depDirNorm.contains(theoNorm))
+                    }
+                } else {
+                    emptyList()
+                }
+                val candidates = if (gtfsDirMatches.isNotEmpty()) gtfsDirMatches else lineMatches
+                val expectedFromField = dep.expectedDepartureTimeFormatted
+                    ?.takeIf { it.contains(":") }
+                    ?.let { parseHourMinuteFast(it) }
+                val expectedMinutesOfDay = if (expectedFromField != null) {
+                    ((expectedFromField.first * 60 + expectedFromField.second) % 1440 + 1440) % 1440
+                } else {
+                    val expCal = (nowCal.clone() as Calendar).apply {
+                        add(Calendar.MINUTE, dep.minutesUntilDeparture.toInt())
+                    }
+                    expCal.get(Calendar.HOUR_OF_DAY) * 60 + expCal.get(Calendar.MINUTE)
+                }
+                val expectedFormatted = dep.expectedDepartureTimeFormatted?.takeIf { it.contains(":") }
+                    ?: String.format(Locale.FRANCE, "%02d:%02d", expectedMinutesOfDay / 60, expectedMinutesOfDay % 60)
+
+                var bestTheo: GtfsTheoreticalDeparture? = null
+                var minDiff = Int.MAX_VALUE
+                var bestDelay = 0
+                var bestTheoHour = 0
+                var bestTheoMin = 0
+
+                for (theo in candidates) {
+                    val hm = parseHourMinuteFast(theo.departureTime) ?: continue
+                    val theoHour = hm.first
+                    val theoMin = hm.second
+                    val theoMinutesOfDay = ((theoHour * 60 + theoMin) % 1440 + 1440) % 1440
+                    var diff = expectedMinutesOfDay - theoMinutesOfDay
+                    if (diff > 720) diff -= 1440
+                    if (diff < -720) diff += 1440
+                    if (abs(diff) < abs(minDiff)) {
+                        minDiff = diff
+                        bestTheo = theo
+                        bestDelay = diff
+                        bestTheoHour = theoHour
+                        bestTheoMin = theoMin
+                    }
+                }
+
+                if (bestTheo != null) {
+                    updatedRawDelay = bestDelay
+                    val isPlausible = abs(bestDelay) <= MAX_PLAUSIBLE_DELAY_MINUTES
+                    if (isPlausible) {
+                        matchedTheoForQuai = bestTheo
+                        val aimedFormatted = String.format(Locale.FRANCE, "%02d:%02d", bestTheoHour % 24, bestTheoMin)
+                        updatedAimed = aimedFormatted
+                        updatedDelay = bestDelay
+                        updatedStatus = when {
+                            bestDelay > 0 -> DepartureStatus.DELAYED
+                            bestDelay < 0 -> DepartureStatus.EARLY
+                            else -> DepartureStatus.ON_TIME
+                        }
+                        val delayLabel = when {
+                            bestDelay > 0 -> "+$bestDelay min"
+                            bestDelay < 0 -> "$bestDelay min"
+                            else -> "À l'heure"
+                        }
+                        updatedLabel = "Prévu $aimedFormatted ➔ $expectedFormatted ($delayLabel)"
+                        updatedIndeterminate = false
+                        updatedHasRealGtfsMatch = true
+                    } else {
+                        updatedAimed = expectedFormatted
+                        updatedDelay = 0
+                        updatedStatus = DepartureStatus.ON_TIME
+                        updatedLabel = "Prévu $expectedFormatted ➔ $expectedFormatted (À l'heure)"
+                        updatedIndeterminate = true
+                    }
+                }
+            }
+
             val updatedDestination = if (stop != null && IdelisWebScraperService.extractQuaiLabel(dep.destinationName) == null) {
-                val depLineKey = dep.lineRef.trim()
-                    .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
-                    .uppercase(Locale.ROOT)
-                val depDirNorm = normalizeDirection(dep.destinationName)
-                val resolvedQuai = resolveQuaiFromServingsCache(
+                val depDirNorm = fastNormDir(dep.destinationName)
+                val quaiFromTheo = if (gtfsDirMatches.isNotEmpty()) {
+                    IdelisWebScraperService.extractQuaiLabel(matchedTheoForQuai?.stopName)
+                        ?: gtfsDirMatches.mapNotNull { IdelisWebScraperService.extractQuaiLabel(it.stopName) }
+                            .distinct()
+                            .singleOrNull()
+                } else {
+                    null
+                }
+                val resolvedQuai = quaiFromTheo ?: resolveQuaiFromServingsCache(
                     lineRef = depLineKey,
                     depDirNorm = depDirNorm,
                     stop = stop,
                     poleName = getPoleNameForStop(stop),
-                    fastNormalizeDir = ::normalizeDirection
+                    fastNormalizeDir = ::fastNormDir
                 )
                 if (resolvedQuai != null) "${dep.destinationName} ($resolvedQuai)" else dep.destinationName
             } else {
@@ -1130,7 +1277,14 @@ class IdelisRepository(
                 destinationName = updatedDestination,
                 routeColorHex = colorHex,
                 routeTextColorHex = textHex,
-                iconUrl = resolvedIcon
+                iconUrl = resolvedIcon,
+                aimedDepartureTimeFormatted = updatedAimed,
+                delayMinutes = updatedDelay,
+                status = updatedStatus,
+                comparisonLabel = updatedLabel,
+                isDelayIndeterminate = updatedIndeterminate,
+                rawDelayMinutes = updatedRawDelay,
+                hasRealGtfsMatch = updatedHasRealGtfsMatch
             )
         }
     }
@@ -1288,7 +1442,7 @@ class IdelisRepository(
             }
         }
 
-        val theoreticalDepartures = buildTheoreticalDeparturesForStop(stop, stopId)
+        val (theoreticalDepartures, theoFromRealGtfs) = buildTheoreticalDeparturesWithSource(stop, stopId)
 
         var effectivePole = poleName
         var effectiveMonitoring: IdelisWebMonitoringResult? = if (webResult.isSuccess) webResult.getOrNull() else null
@@ -1331,7 +1485,8 @@ class IdelisRepository(
                     webDepartures = cleanWebDeps,
                     theoreticalDepartures = theoreticalDepartures,
                     stop = stop,
-                    poleName = effectivePole
+                    poleName = effectivePole,
+                    isFromRealGtfs = theoFromRealGtfs
                 )
             } else {
                 emptyList()
@@ -1400,7 +1555,11 @@ class IdelisRepository(
             if (siriResult.isSuccess) {
                 val visits = siriResult.getOrNull().orEmpty()
                 if (visits.isNotEmpty()) {
-                    val comparisons = compareSiriAndGtfs(visits, theoreticalDepartures)
+                    val comparisons = compareSiriAndGtfs(
+                        siriVisits = visits,
+                        gtfsList = theoreticalDepartures,
+                        isFromRealGtfs = theoFromRealGtfs
+                    )
                     if (comparisons.isNotEmpty()) {
                         return@coroutineScope DeparturesResult(
                             departures = comparisons,
@@ -1688,7 +1847,12 @@ class IdelisRepository(
     private fun buildTheoreticalDeparturesForStop(
         stop: GtfsStop?,
         stopId: String
-    ): List<GtfsTheoreticalDeparture> {
+    ): List<GtfsTheoreticalDeparture> = buildTheoreticalDeparturesWithSource(stop, stopId).first
+
+    private fun buildTheoreticalDeparturesWithSource(
+        stop: GtfsStop?,
+        stopId: String
+    ): Pair<List<GtfsTheoreticalDeparture>, Boolean> {
         val stopName = stop?.stopName ?: "Pôle Bosquet"
         val poleName = stop?.parentStation
 
@@ -1699,7 +1863,7 @@ class IdelisRepository(
             poleName = poleName
         )
         if (realGtfsDepartures.isNotEmpty()) {
-            return realGtfsDepartures
+            return realGtfsDepartures to true
         }
 
         val canonicalName = getCanonicalStopName(stopName).lowercase()
@@ -1717,7 +1881,7 @@ class IdelisRepository(
         }
 
         if (matchingServings.isNotEmpty()) {
-            return buildRealisticTimetable(stop, stopId, matchingServings)
+            return buildRealisticTimetable(stop, stopId, matchingServings) to false
         }
 
         // 2. Extraction dynamique depuis le descriptif de l'arrêt (ex: "Commune de Pau • Lignes F, 10, 12")
@@ -1760,7 +1924,7 @@ class IdelisRepository(
                         lon = stop.stopLon
                     )
                 }
-                return buildRealisticTimetable(stop, stopId, parsedServings)
+                return buildRealisticTimetable(stop, stopId, parsedServings) to false
             }
         }
 
@@ -1845,7 +2009,7 @@ class IdelisRepository(
             )
         }
 
-        return buildRealisticTimetable(stop, stopId, fallbackServings)
+        return buildRealisticTimetable(stop, stopId, fallbackServings) to false
     }
 
     /**
@@ -1989,7 +2153,8 @@ class IdelisRepository(
         webDepartures: List<IdelisWebDeparture>,
         theoreticalDepartures: List<GtfsTheoreticalDeparture>,
         stop: GtfsStop? = null,
-        poleName: String? = null
+        poleName: String? = null,
+        isFromRealGtfs: Boolean = true
     ): List<DepartureComparison> {
         val parisTz = TimeZone.getTimeZone("Europe/Paris")
         val nowCal = Calendar.getInstance(parisTz)
@@ -2008,7 +2173,13 @@ class IdelisRepository(
         fun fastNormalizeDir(raw: String): String =
             normalizedDirCache.getOrPut(raw) { normalizeDirection(raw) }
 
-        val theoreticalByLine = theoreticalDepartures.groupBy { it.routeShortName.uppercase(Locale.ROOT) }
+        val effectiveTheoDepartures = if (isFromRealGtfs) theoreticalDepartures else emptyList()
+        val theoreticalByLine = HashMap<String, MutableList<GtfsTheoreticalDeparture>>()
+        for (theo in effectiveTheoDepartures) {
+            for (alias in GtfsScheduleIndex.buildLineCodeAliases(theo.routeShortName)) {
+                theoreticalByLine.getOrPut(alias) { mutableListOf() }.add(theo)
+            }
+        }
 
         return liveDepartures.mapIndexed { index, dep ->
             val waitMins = dep.waitMinutes?.toLong() ?: 0L
@@ -2020,12 +2191,18 @@ class IdelisRepository(
             val expectedMinutesOfDay = expectedHour * 60 + expectedMinute
             val expectedTimeFormatted = String.format(Locale.FRANCE, "%02d:%02d", expectedHour, expectedMinute)
 
-            val depLineKey = dep.lineRef.trim()
+            val depAliases = GtfsScheduleIndex.buildLineCodeAliases(dep.lineRef)
+            val depLineKey = depAliases.firstOrNull {
+                !it.startsWith("LIGNE") && !it.startsWith("CHRONOBUS") && !it.startsWith("TEMPORIS")
+            } ?: dep.lineRef.trim()
                 .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
                 .uppercase(Locale.ROOT)
-            val lineMatches = theoreticalByLine[depLineKey]
-                ?: theoreticalByLine[dep.lineRef.uppercase(Locale.ROOT)]
-                ?: emptyList()
+            val lineMatches = depAliases.flatMap { alias -> theoreticalByLine[alias].orEmpty() }.distinct()
+                .ifEmpty {
+                    theoreticalByLine[depLineKey]
+                        ?: theoreticalByLine[dep.lineRef.uppercase(Locale.ROOT)]
+                        ?: emptyList()
+                }
 
             val depDirNorm = fastNormalizeDir(dep.direction)
             val dirMatches = if (depDirNorm.isNotEmpty() && lineMatches.isNotEmpty()) {
@@ -2068,10 +2245,10 @@ class IdelisRepository(
 
             // Garde-fou : un bus urbain n'a jamais un retard de +500min ; un écart > MAX_PLAUSIBLE_DELAY_MINUTES
             // signifie qu'aucun passage théorique correspondant n'était disponible pour cette course/journée.
-            val isPlausibleMatch = bestTheo != null && abs(bestDelay) <= MAX_PLAUSIBLE_DELAY_MINUTES
+            val isPlausibleMatch = isFromRealGtfs && bestTheo != null && abs(bestDelay) <= MAX_PLAUSIBLE_DELAY_MINUTES
             val matchedTheo = if (isPlausibleMatch) bestTheo else null
             val isDelayIndeterminate = !isPlausibleMatch
-            val rawDelayMinutes = if (bestTheo != null) bestDelay else null
+            val rawDelayMinutes = if (isFromRealGtfs && bestTheo != null) bestDelay else null
 
             val aimedTimeFormatted = if (matchedTheo != null) {
                 String.format(Locale.FRANCE, "%02d:%02d", bestTheoHour % 24, bestTheoMin)
@@ -2093,7 +2270,9 @@ class IdelisRepository(
             }
             val comparisonLabel = "Prévu $aimedTimeFormatted ➔ $expectedTimeFormatted ($delayLabel)"
 
-            val route = globalOfficialRoutesMap[dep.lineRef.uppercase()] ?: officialRoutesMap[dep.lineRef.uppercase()]
+            val route = depAliases.firstNotNullOfOrNull { alias ->
+                globalOfficialRoutesMap[alias] ?: officialRoutesMap[alias]
+            } ?: globalOfficialRoutesMap[depLineKey] ?: officialRoutesMap[depLineKey]
             val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: getRouteColors(dep.lineRef).first
             val textHex = computeContrastTextHex(colorHex)
             val iconUrl = resolveLineIconUrl(dep.lineRef) ?: dep.linePictoUrl
@@ -2136,14 +2315,16 @@ class IdelisRepository(
                 comparisonLabel = comparisonLabel,
                 iconUrl = iconUrl,
                 isDelayIndeterminate = isDelayIndeterminate,
-                rawDelayMinutes = rawDelayMinutes
+                rawDelayMinutes = rawDelayMinutes,
+                hasRealGtfsMatch = isPlausibleMatch
             )
         }.sortedBy { it.minutesUntilDeparture }
     }
 
     private fun compareSiriAndGtfs(
         siriVisits: List<SiriMonitoredStopVisit>,
-        gtfsList: List<GtfsTheoreticalDeparture>
+        gtfsList: List<GtfsTheoreticalDeparture>,
+        isFromRealGtfs: Boolean = true
     ): List<DepartureComparison> {
         val comparisons = mutableListOf<DepartureComparison>()
         val nowMs = System.currentTimeMillis()
@@ -2167,18 +2348,22 @@ class IdelisRepository(
             }
 
             var isDelayIndeterminate = false
+            var hasRealGtfsMatch = aimedTimeMs > 0
             if (aimedTimeMs > 0 && expectedTimeMs > 0 && abs(diffMinutes) > MAX_PLAUSIBLE_DELAY_MINUTES) {
                 diffMinutes = 0
                 aimedFormatted = expectedFormatted
                 isDelayIndeterminate = true
             }
 
-            // Si diffMinutes == 0 et que l'heure théorique n'était pas fournie par SIRI, chercher dans le GTFS
+            // Si diffMinutes == 0 et que l'heure théorique n'était pas fournie par SIRI, chercher dans le GTFS réel
             if (aimedTimeMs <= 0) {
-                if (gtfsList.isNotEmpty() && expectedTimeMs > 0) {
+                if (isFromRealGtfs && gtfsList.isNotEmpty() && expectedTimeMs > 0) {
                     val expCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply { timeInMillis = expectedTimeMs }
                     val expMinOfDay = expCal.get(Calendar.HOUR_OF_DAY) * 60 + expCal.get(Calendar.MINUTE)
-                    val lineMatches = gtfsList.filter { it.routeShortName.equals(visit.lineRef, ignoreCase = true) }
+                    val visitAliases = GtfsScheduleIndex.buildLineCodeAliases(visit.lineRef).toSet()
+                    val lineMatches = gtfsList.filter { theo ->
+                        GtfsScheduleIndex.buildLineCodeAliases(theo.routeShortName).any { it in visitAliases }
+                    }
                     val dirNorm = normalizeDirection(visit.destinationName)
                     val dirMatches = if (dirNorm.isNotEmpty()) {
                         lineMatches.filter {
@@ -2209,6 +2394,7 @@ class IdelisRepository(
                     if (bestDiff != Int.MAX_VALUE && abs(bestDiff) <= MAX_PLAUSIBLE_DELAY_MINUTES) {
                         diffMinutes = bestDiff
                         aimedFormatted = bestAimed
+                        hasRealGtfsMatch = true
                     } else {
                         isDelayIndeterminate = true
                     }
@@ -2256,7 +2442,8 @@ class IdelisRepository(
                     comparisonLabel = comparisonLabel,
                     iconUrl = iconUrl,
                     isDelayIndeterminate = isDelayIndeterminate,
-                    rawDelayMinutes = rawDiffMinutes
+                    rawDelayMinutes = rawDiffMinutes,
+                    hasRealGtfsMatch = hasRealGtfsMatch
                 )
             )
         }

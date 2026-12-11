@@ -60,7 +60,8 @@ class GtfsDownloadService(
      */
     suspend fun downloadAndProcessGtfsZip(
         url: String = DEFAULT_GTFS_ZIP_URL,
-        isFirstSync: Boolean = false
+        isFirstSync: Boolean = false,
+        onZipIndexed: ((ByteArray, GtfsScheduleIndex.Snapshot?) -> Unit)? = null
     ): GtfsSyncReport = withContext(Dispatchers.IO) {
         val downloadedFiles = mutableListOf<String>()
         var detectedPeriod = IdelisPeriod.VERTE
@@ -101,6 +102,7 @@ class GtfsDownloadService(
             }.format(nowCal.time)
 
             val scheduleSnapshot = GtfsScheduleIndex.updateFromZipBytes(bytes, nowCal)
+            onZipIndexed?.invoke(bytes, scheduleSnapshot)
 
             // Détection de période selon les règles Idelis :
             // - Orange : Lundi au vendredi (scolaire)

@@ -39,6 +39,15 @@ class RouteStopsRepository(
             return raw.replace(QUAI_PAREN_SUFFIX_REGEX, "").trim()
         }
 
+        private val ABBREV_ST_REGEX = Regex("""\bst\b""")
+        private val ABBREV_STE_REGEX = Regex("""\bste\b""")
+        private val ABBREV_PL_REGEX = Regex("""\bpl\b""")
+        private val ABBREV_BD_REGEX = Regex("""\bbd\b|\bboul\b""")
+        private val ABBREV_AV_REGEX = Regex("""\bav\b""")
+        private val ABBREV_RTE_REGEX = Regex("""\brte\b""")
+        private val ABBREV_IMP_REGEX = Regex("""\bimp\b""")
+        private val STOP_WORDS = setOf("de", "du", "des", "la", "le", "les", "au", "aux", "en")
+
         private fun normalizeForStopMatch(raw: String): String {
             val noParen = raw.replace(QUAI_PAREN_SUFFIX_REGEX, "")
             val noDiacritics = normalizeString(noParen)
@@ -52,6 +61,14 @@ class RouteStopsRepository(
                 .replace("f.mitterrand", "mitterrand")
                 .replace("francois mitterrand", "mitterrand")
                 .replace(Regex("[^a-z0-9]+"), " ")
+                .replace(ABBREV_ST_REGEX, "saint")
+                .replace(ABBREV_STE_REGEX, "sainte")
+                .replace(ABBREV_PL_REGEX, "place")
+                .replace(ABBREV_BD_REGEX, "boulevard")
+                .replace(ABBREV_AV_REGEX, "avenue")
+                .replace(ABBREV_RTE_REGEX, "route")
+                .replace(ABBREV_IMP_REGEX, "impasse")
+                .replace(Regex("\\s+"), " ")
                 .trim()
         }
 
@@ -224,15 +241,16 @@ class RouteStopsRepository(
         // 1. Priorité absolue : séquences officielles GTFS (stop_sequence complet + horaires du bon bus)
         val gtfsDirections = GtfsScheduleIndex.getRouteDirectionsForLine(cleanLineCode)
         if (gtfsDirections.isNotEmpty()) {
-            val bestDir = selectBestGtfsDirection(
+            val rankedDirs = rankGtfsDirections(
                 targetDirection = cleanTargetDirection,
                 currentStopName = currentStopName,
                 directions = gtfsDirections
             )
+            val bestDir = rankedDirs.firstOrNull()
             if (bestDir != null && bestDir.stopPatterns.isNotEmpty()) {
                 val tripMatch = if (isOriginalDepartureDirection && targetMinutesOfDay != null) {
                     selectBestMatchingTrip(
-                        dir = bestDir,
+                        compatibleDirections = rankedDirs,
                         currentStopName = currentStopName,
                         targetDirection = cleanTargetDirection,
                         targetMinutesOfDay = targetMinutesOfDay,
@@ -240,19 +258,20 @@ class RouteStopsRepository(
                     )
                 } else null
 
+                val effectiveDir = tripMatch?.direction ?: bestDir
                 val chosenPattern = tripMatch?.pattern ?: selectBestPatternForCurrentStop(
-                    patterns = bestDir.stopPatterns,
+                    patterns = effectiveDir.stopPatterns,
                     currentStopName = currentStopName
                 )
                 if (chosenPattern.size >= 2) {
                     availableDirections = gtfsDirections.map { it.headsign }
-                    activeDirection = bestDir.headsign
+                    activeDirection = effectiveDir.headsign
                     chronologicalStops = chosenPattern
                     if (tripMatch != null && tripMatch.pattern === chosenPattern) {
                         matchedTripSchedule = tripMatch
                         arrivalShiftMinutes = computeArrivalShiftMinutes(
                             departure = departure,
-                            tripStopDepartureMin = tripMatch.stopDepartureMinute,
+                            tripMatch = tripMatch,
                             expectedMinutesOfDay = expectedMinutesOfDay
                         )
                     }
@@ -278,7 +297,12 @@ class RouteStopsRepository(
                 currentStopName = currentStopName
             )
 
-            val useCache = cacheStops.size >= 2 && cacheStops.size >= staticStops.size
+            val cacheHasCurrent = findBestMatchingStopIndex(cacheStops, currentStopName) >= 0
+            val staticHasCurrent = findBestMatchingStopIndex(staticStops, currentStopName) >= 0
+            val useCache = cacheStops.size >= 2 && (
+                (cacheHasCurrent && !staticHasCurrent) ||
+                    (cacheHasCurrent == staticHasCurrent && cacheStops.size >= staticStops.size)
+                )
             val chosenMap = if (useCache) cacheDirections else staticDirections
             val chosenDir = if (useCache) cacheDirName else staticDirName
             val chosenStops = if (useCache) cacheStops else staticStops
@@ -316,6 +340,21 @@ class RouteStopsRepository(
 
         // 5. Correspondances & communes par arrêt
         val servingsByStop = IdelisRepository.globalServingsByStopName
+        val estimatedUpcomingMinutes: Map<Int, Int> = if (
+            matchedTripSchedule == null &&
+            currentIdx >= 0 &&
+            expectedMinutesOfDay != null &&
+            currentIdx < chronologicalStops.lastIndex
+        ) {
+            estimateUpcomingArrivalMinutes(
+                chronologicalStops = chronologicalStops,
+                currentIdx = currentIdx,
+                currentExpectedMinutes = expectedMinutesOfDay,
+                cleanLineCode = cleanLineCode
+            )
+        } else {
+            emptyMap()
+        }
 
         // 6. Construction des RouteStopItem dans l'ordre chronologique officiel (1 = début .. N = terminus)
         val itemsInTravelOrder = chronologicalStops.mapIndexed { index, stopName ->
@@ -334,9 +373,11 @@ class RouteStopsRepository(
 
             val isCurrent = (index == currentIdx)
             val isPassed = (currentIdx >= 0 && index < currentIdx)
+            var isExactTripArrival = false
             val arrivalFormatted: String? = when {
                 isPassed -> null
                 matchedTripSchedule != null && (currentIdx < 0 || index >= currentIdx) -> {
+                    isExactTripArrival = true
                     if (isCurrent && expectedMinutesOfDay != null) {
                         GtfsScheduleIndex.formatMinutesOfDay(expectedMinutesOfDay)
                     } else {
@@ -353,6 +394,9 @@ class RouteStopsRepository(
                 isCurrent && expectedMinutesOfDay != null -> {
                     GtfsScheduleIndex.formatMinutesOfDay(expectedMinutesOfDay)
                 }
+                index > currentIdx -> {
+                    estimatedUpcomingMinutes[index]?.let { "~${GtfsScheduleIndex.formatMinutesOfDay(it)}" }
+                }
                 else -> null
             }
 
@@ -367,7 +411,7 @@ class RouteStopsRepository(
                 connectingLines = connections,
                 commune = commune,
                 arrivalTimeFormatted = arrivalFormatted,
-                isArrivalRealTime = departure.isRealTime && arrivalFormatted != null
+                isArrivalRealTime = departure.isRealTime && isExactTripArrival && arrivalFormatted != null
             )
         }
 
@@ -411,10 +455,12 @@ class RouteStopsRepository(
     }
 
     private data class MatchedTripSchedule(
+        val direction: GtfsScheduleIndex.RouteDirectionStops,
         val trip: GtfsScheduleIndex.ScheduledTripTimes,
         val pattern: List<String>,
         val stopIndex: Int,
-        val stopDepartureMinute: Int
+        val stopDepartureMinute: Int,
+        val isRelativeAnchor: Boolean = false
     )
 
     private fun resolveDepartureClockMinutes(departure: DepartureComparison): Pair<Int?, Int?> {
@@ -438,13 +484,17 @@ class RouteStopsRepository(
 
     private fun computeArrivalShiftMinutes(
         departure: DepartureComparison,
-        tripStopDepartureMin: Int,
+        tripMatch: MatchedTripSchedule,
         expectedMinutesOfDay: Int?
     ): Int {
+        if (tripMatch.isRelativeAnchor) {
+            val expMod = expectedMinutesOfDay ?: return 0
+            return (expMod % 1440) - (tripMatch.stopDepartureMinute % 1440)
+        }
         if (!departure.isRealTime) return 0
         if (!departure.isDelayIndeterminate) return departure.delayMinutes
         if (expectedMinutesOfDay != null) {
-            var delta = (expectedMinutesOfDay % 1440) - (tripStopDepartureMin % 1440)
+            var delta = (expectedMinutesOfDay % 1440) - (tripMatch.stopDepartureMinute % 1440)
             if (delta > 720) delta -= 1440
             if (delta < -720) delta += 1440
             if (kotlin.math.abs(delta) <= 60) {
@@ -454,63 +504,157 @@ class RouteStopsRepository(
         return departure.delayMinutes
     }
 
+    private fun estimateUpcomingArrivalMinutes(
+        chronologicalStops: List<String>,
+        currentIdx: Int,
+        currentExpectedMinutes: Int,
+        cleanLineCode: String
+    ): Map<Int, Int> {
+        if (currentIdx !in 0 until chronologicalStops.lastIndex) return emptyMap()
+
+        val cache = IdelisRepository.globalDownloadedStopsCache
+        val lineCoordsByCanon = HashMap<String, Pair<Double, Double>>()
+        val anyCoordsByCanon = HashMap<String, Pair<Double, Double>>()
+        for (s in cache) {
+            if (s.lat == 0.0 || s.lon == 0.0) continue
+            val canonLower = IdelisRepository.getCanonicalStopName(s.stopName).lowercase(Locale.ROOT)
+            anyCoordsByCanon.putIfAbsent(canonLower, s.lat to s.lon)
+            if (matchesLineCode(s.lineRef, cleanLineCode)) {
+                lineCoordsByCanon.putIfAbsent(canonLower, s.lat to s.lon)
+            }
+        }
+
+        fun coordsFor(stopName: String): Pair<Double, Double>? {
+            val key = IdelisRepository.getCanonicalStopName(stopName).lowercase(Locale.ROOT)
+            return lineCoordsByCanon[key] ?: anyCoordsByCanon[key]
+        }
+
+        val estimates = HashMap<Int, Int>(chronologicalStops.size - currentIdx)
+        var cumMinutes = currentExpectedMinutes.toDouble()
+        for (i in (currentIdx + 1)..chronologicalStops.lastIndex) {
+            val prevCoords = coordsFor(chronologicalStops[i - 1])
+            val currCoords = coordsFor(chronologicalStops[i])
+            val stepMinutes = if (prevCoords != null && currCoords != null) {
+                val distMeters = haversineMeters(prevCoords.first, prevCoords.second, currCoords.first, currCoords.second)
+                if (distMeters in 40.0..15000.0) {
+                    (distMeters / 350.0 + 0.45).coerceIn(1.0, 12.0)
+                } else {
+                    2.0
+                }
+            } else {
+                2.0
+            }
+            cumMinutes += stepMinutes
+            estimates[i] = kotlin.math.round(cumMinutes).toInt()
+        }
+        return estimates
+    }
+
     private fun selectBestMatchingTrip(
-        dir: GtfsScheduleIndex.RouteDirectionStops,
+        compatibleDirections: List<GtfsScheduleIndex.RouteDirectionStops>,
         currentStopName: String,
         targetDirection: String,
         targetMinutesOfDay: Int,
         allowWideTolerance: Boolean
     ): MatchedTripSchedule? {
-        if (dir.scheduledTrips.isEmpty()) return null
-        val activePool = dir.scheduledTrips.filter { it.isActive }.ifEmpty { dir.scheduledTrips }
-        val stopIndexByPattern = HashMap<Int, Int>()
+        if (compatibleDirections.isEmpty()) return null
         val maxAllowedDiff = if (allowWideTolerance) 60 else 45
 
-        var bestMatch: MatchedTripSchedule? = null
-        var bestDiff = Int.MAX_VALUE
-        var bestNotAtTerminus = false
-        var bestDirScore = Int.MIN_VALUE
-        var bestPatternSize = -1
+        var bestTier1: MatchedTripSchedule? = null
+        var bestTier1DirRank = Int.MAX_VALUE
+        var bestTier1Active = false
+        var bestTier1Diff = Int.MAX_VALUE
+        var bestTier1NotAtTerminus = false
+        var bestTier1DirScore = Int.MIN_VALUE
+        var bestTier1PatternSize = -1
 
-        for (trip in activePool) {
-            val pattern = dir.stopPatterns.getOrNull(trip.patternIndex) ?: continue
-            val stopIdx = stopIndexByPattern.getOrPut(trip.patternIndex) {
-                findBestMatchingStopIndex(pattern, currentStopName)
-            }
-            if (stopIdx < 0) continue
+        var bestTier2: MatchedTripSchedule? = null
+        var bestTier2DirRank = Int.MAX_VALUE
+        var bestTier2Diff = Int.MAX_VALUE
+        var bestTier2NotAtTerminus = false
+        var bestTier2PatternSize = -1
 
-            val tripDepMin = trip.departureMinutes.getOrNull(stopIdx)?.takeIf { it >= 0 }
-                ?: trip.arrivalMinutes.getOrNull(stopIdx)?.takeIf { it >= 0 }
-                ?: continue
+        compatibleDirections.forEachIndexed { dirRank, dir ->
+            if (dir.scheduledTrips.isEmpty()) return@forEachIndexed
+            val stopIndexByPattern = HashMap<Int, Int>()
 
-            var diff = kotlin.math.abs((tripDepMin % 1440) - (targetMinutesOfDay % 1440))
-            if (diff > 720) diff = 1440 - diff
-            if (diff > maxAllowedDiff) continue
+            for (trip in dir.scheduledTrips) {
+                val pattern = dir.stopPatterns.getOrNull(trip.patternIndex) ?: continue
+                val stopIdx = stopIndexByPattern.getOrPut(trip.patternIndex) {
+                    findBestMatchingStopIndex(pattern, currentStopName)
+                }
+                if (stopIdx < 0) continue
 
-            val notAtTerminus = stopIdx < pattern.lastIndex
-            val termScore = pattern.lastOrNull()?.let { directionMatchScore(targetDirection, it) } ?: 0
+                val tripDepMin = trip.departureMinutes.getOrNull(stopIdx)?.takeIf { it >= 0 }
+                    ?: trip.arrivalMinutes.getOrNull(stopIdx)?.takeIf { it >= 0 }
+                    ?: continue
 
-            val isBetter = when {
-                bestMatch == null -> true
-                diff != bestDiff -> diff < bestDiff
-                notAtTerminus != bestNotAtTerminus -> notAtTerminus
-                termScore != bestDirScore -> termScore > bestDirScore
-                else -> pattern.size > bestPatternSize
-            }
-            if (isBetter) {
-                bestMatch = MatchedTripSchedule(
-                    trip = trip,
-                    pattern = pattern,
-                    stopIndex = stopIdx,
-                    stopDepartureMinute = tripDepMin
-                )
-                bestDiff = diff
-                bestNotAtTerminus = notAtTerminus
-                bestDirScore = termScore
-                bestPatternSize = pattern.size
+                var diff = kotlin.math.abs((tripDepMin % 1440) - (targetMinutesOfDay % 1440))
+                if (diff > 720) diff = 1440 - diff
+
+                val notAtTerminus = stopIdx < pattern.lastIndex
+                val termScore = pattern.lastOrNull()?.let { directionMatchScore(targetDirection, it) } ?: 0
+
+                if (diff <= maxAllowedDiff) {
+                    val isBetter = when {
+                        bestTier1 == null -> true
+                        trip.isActive != bestTier1Active -> trip.isActive
+                        notAtTerminus != bestTier1NotAtTerminus -> notAtTerminus
+                        diff != bestTier1Diff -> diff < bestTier1Diff
+                        dirRank != bestTier1DirRank -> dirRank < bestTier1DirRank
+                        termScore != bestTier1DirScore -> termScore > bestTier1DirScore
+                        else -> pattern.size > bestTier1PatternSize
+                    }
+                    if (isBetter) {
+                        bestTier1 = MatchedTripSchedule(
+                            direction = dir,
+                            trip = trip,
+                            pattern = pattern,
+                            stopIndex = stopIdx,
+                            stopDepartureMinute = tripDepMin,
+                            isRelativeAnchor = false
+                        )
+                        bestTier1DirRank = dirRank
+                        bestTier1Active = trip.isActive
+                        bestTier1Diff = diff
+                        bestTier1NotAtTerminus = notAtTerminus
+                        bestTier1DirScore = termScore
+                        bestTier1PatternSize = pattern.size
+                    }
+                } else {
+                    // Repli relatif : si aucun trajet n'est à <= 60 min (horaire décalé/tardif/ancien GTFS),
+                    // conserver les temps de trajet inter-arrêts du meilleur trajet compatible.
+                    val hasUpcomingTimedStops = (stopIdx + 1..pattern.lastIndex).any { idx ->
+                        (trip.arrivalMinutes.getOrNull(idx) ?: -1) >= 0 ||
+                            (trip.departureMinutes.getOrNull(idx) ?: -1) >= 0
+                    }
+                    if (hasUpcomingTimedStops) {
+                        val isBetterFallback = when {
+                            bestTier2 == null -> true
+                            dirRank != bestTier2DirRank -> dirRank < bestTier2DirRank
+                            notAtTerminus != bestTier2NotAtTerminus -> notAtTerminus
+                            diff != bestTier2Diff -> diff < bestTier2Diff
+                            else -> pattern.size > bestTier2PatternSize
+                        }
+                        if (isBetterFallback) {
+                            bestTier2 = MatchedTripSchedule(
+                                direction = dir,
+                                trip = trip,
+                                pattern = pattern,
+                                stopIndex = stopIdx,
+                                stopDepartureMinute = tripDepMin,
+                                isRelativeAnchor = true
+                            )
+                            bestTier2DirRank = dirRank
+                            bestTier2Diff = diff
+                            bestTier2NotAtTerminus = notAtTerminus
+                            bestTier2PatternSize = pattern.size
+                        }
+                    }
+                }
             }
         }
-        return bestMatch
+        return bestTier1 ?: bestTier2
     }
 
     private fun resolveStaticDirections(cleanLineCode: String): Map<String, List<String>> {
@@ -551,17 +695,24 @@ class RouteStopsRepository(
         return if (fallback != null) fallback.key to fallback.value else "" to emptyList()
     }
 
-    private fun selectBestGtfsDirection(
+    private fun rankGtfsDirections(
         targetDirection: String,
         currentStopName: String,
         directions: List<GtfsScheduleIndex.RouteDirectionStops>
-    ): GtfsScheduleIndex.RouteDirectionStops? {
-        if (directions.isEmpty()) return null
+    ): List<GtfsScheduleIndex.RouteDirectionStops> {
+        if (directions.isEmpty()) return emptyList()
         if (targetDirection.isBlank()) {
-            return directions.firstOrNull { dir ->
+            val (withCurrent, withoutCurrent) = directions.partition { dir ->
                 dir.stopPatterns.any { findBestMatchingStopIndex(it, currentStopName) >= 0 }
-            } ?: directions.first()
+            }
+            return withCurrent + withoutCurrent
         }
+
+        data class ScoredDir(
+            val dir: GtfsScheduleIndex.RouteDirectionStops,
+            val dirScore: Int,
+            val totalScore: Int
+        )
 
         val scored = directions.map { dir ->
             val headsignScore = directionMatchScore(targetDirection, dir.headsign)
@@ -572,10 +723,15 @@ class RouteStopsRepository(
             val bestDirScore = maxOf(headsignScore, terminusScore)
             // Le score de direction prime largement sur le bonus d'arrêt courant pour ne jamais inverser de sens
             val total = bestDirScore * 100 + containsCurrentBonus + (dir.stopPatterns.firstOrNull()?.size ?: 0).coerceAtMost(99)
-            dir to total
-        }
+            ScoredDir(dir, bestDirScore, total)
+        }.sortedByDescending { it.totalScore }
 
-        return scored.maxByOrNull { it.second }?.first
+        val topDirScore = scored.first().dirScore
+        return scored.filterIndexed { index, item ->
+            index == 0 ||
+                (topDirScore >= 500 && item.dirScore >= 500) ||
+                (topDirScore >= 200 && item.dirScore >= topDirScore - 150)
+        }.map { it.dir }
     }
 
     private fun selectBestPatternForCurrentStop(
@@ -598,7 +754,7 @@ class RouteStopsRepository(
         val targetCanonNorm = normalizeString(targetCanon)
         val targetKey = GtfsScheduleIndex.normalizeStopKey(targetStopName)
         val targetMatchNorm = normalizeForStopMatch(targetStopName)
-        val targetTokens = targetMatchNorm.split(' ').filter { it.length >= 3 }.toSet()
+        val targetTokens = targetMatchNorm.split(' ').filter { it.length >= 2 && it !in STOP_WORDS }.toSet()
 
         // 1. Correspondance canonique directe
         stops.indexOfFirst { stop ->
@@ -625,7 +781,7 @@ class RouteStopsRepository(
                 targetMatchNorm.length >= 4 && (stopNorm.contains(targetMatchNorm) || targetMatchNorm.contains(stopNorm)) ->
                     500 + minOf(stopNorm.length, targetMatchNorm.length)
                 targetTokens.isNotEmpty() -> {
-                    val stopTokens = stopNorm.split(' ').filter { it.length >= 3 }.toSet()
+                    val stopTokens = stopNorm.split(' ').filter { it.length >= 2 && it !in STOP_WORDS }.toSet()
                     val overlap = targetTokens.intersect(stopTokens).size
                     if (overlap > 0 && (overlap == targetTokens.size || overlap == stopTokens.size || overlap >= 2)) {
                         overlap * 100 - kotlin.math.abs(stopTokens.size - targetTokens.size)

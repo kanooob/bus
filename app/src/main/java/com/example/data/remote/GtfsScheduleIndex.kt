@@ -487,12 +487,14 @@ object GtfsScheduleIndex {
             }
 
             val todayStr = currentDateString(targetCal)
-            Log.d(
-                TAG,
-                "Index GTFS prêt pour $todayStr (${activePeriod.label}) : " +
-                    "${activeServiceIds.size} services actifs, ${tripsMap.size} trajets, " +
-                    "${byCanonical.size} arrêts indexés, ${routeDirectionsByLine.size} lignes ordonnées"
-            )
+            runCatching {
+                Log.d(
+                    TAG,
+                    "Index GTFS prêt pour $todayStr (${activePeriod.label}) : " +
+                        "${activeServiceIds.size} services actifs, ${tripsMap.size} trajets, " +
+                        "${byCanonical.size} arrêts indexés, ${routeDirectionsByLine.size} lignes ordonnées"
+                )
+            }
 
             Snapshot(
                 dateStr = todayStr,
@@ -505,7 +507,7 @@ object GtfsScheduleIndex {
                 routeColorsByLine = routeColorsByLine
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Erreur indexation GTFS : ${e.message}")
+            runCatching { Log.w(TAG, "Erreur indexation GTFS : ${e.message}") }
             null
         }
     }
@@ -565,6 +567,7 @@ object GtfsScheduleIndex {
                 }
             }
             if (orderedClean.isEmpty()) continue
+            interpolateMissingStopTimes(orderedArrMins, orderedDepMins)
 
             val rawShort = routesMap[trip.routeId]?.shortName ?: trip.routeId
             val aliases = buildLineCodeAliases(rawShort)
@@ -650,6 +653,55 @@ object GtfsScheduleIndex {
             }
         }
         return result
+    }
+
+    private fun interpolateMissingStopTimes(
+        arrMins: MutableList<Int>,
+        depMins: MutableList<Int>
+    ) {
+        val count = arrMins.size
+        if (count <= 1) return
+
+        val timedIndices = ArrayList<Int>(count)
+        for (i in 0 until count) {
+            if (arrMins[i] >= 0 || depMins[i] >= 0) {
+                timedIndices.add(i)
+            }
+        }
+        if (timedIndices.isEmpty()) return
+
+        val firstIdx = timedIndices.first()
+        val firstTime = arrMins[firstIdx].takeIf { it >= 0 } ?: depMins[firstIdx]
+        for (i in 0 until firstIdx) {
+            if (arrMins[i] < 0) arrMins[i] = firstTime
+            if (depMins[i] < 0) depMins[i] = firstTime
+        }
+
+        for (k in 0 until timedIndices.lastIndex) {
+            val a = timedIndices[k]
+            val b = timedIndices[k + 1]
+            if (b - a <= 1) continue
+
+            val tStart = depMins[a].takeIf { it >= 0 } ?: arrMins[a]
+            var tEnd = arrMins[b].takeIf { it >= 0 } ?: depMins[b]
+            if (tEnd < tStart && (tStart - tEnd) > 720) {
+                tEnd += 1440
+            }
+            val span = (b - a).toDouble()
+            for (j in (a + 1) until b) {
+                val ratio = (j - a).toDouble() / span
+                val interpolated = tStart + kotlin.math.round((tEnd - tStart) * ratio).toInt()
+                if (arrMins[j] < 0) arrMins[j] = interpolated
+                if (depMins[j] < 0) depMins[j] = interpolated
+            }
+        }
+
+        val lastIdx = timedIndices.last()
+        val lastTime = depMins[lastIdx].takeIf { it >= 0 } ?: arrMins[lastIdx]
+        for (i in (lastIdx + 1) until count) {
+            if (arrMins[i] < 0) arrMins[i] = lastTime
+            if (depMins[i] < 0) depMins[i] = lastTime
+        }
     }
 
     internal data class ResolvedCalendar(
@@ -936,29 +988,58 @@ object GtfsScheduleIndex {
         }
 
         val map = HashMap<String, TripMeta>(rawTrips.size)
-        val inactiveSampleCounts = HashMap<String, Int>()
-        for (rt in rawTrips) {
-            val routeHeadKey = "${rt.routeId}|${rt.directionId}|${rt.headsign.lowercase(Locale.ROOT)}"
-            val count = inactiveSampleCounts[routeHeadKey] ?: 0
-            // Collecter tous les trajets actifs, et jusqu'à 16 trajets par sens/destination si aucun service actif
-            // afin de capturer le tracé complet même si les premiers trajets du fichier sont des courses partielles.
-            val collectStops = when {
-                rt.isActive -> true
-                routeHeadKey !in activeRouteHeadsigns && count < 16 -> {
-                    inactiveSampleCounts[routeHeadKey] = count + 1
-                    true
-                }
-                else -> false
-            }
-            if (rt.isActive || collectStops) {
+        val inactiveIndicesByKey = HashMap<String, MutableList<Int>>()
+        for ((idx, rt) in rawTrips.withIndex()) {
+            if (rt.isActive) {
                 map[rt.tripId] = TripMeta(
                     routeId = rt.routeId,
                     serviceId = rt.serviceId,
                     headsign = rt.headsign,
                     directionId = rt.directionId,
-                    isActive = rt.isActive,
-                    collectRouteStops = collectStops
+                    isActive = true,
+                    collectRouteStops = true
                 )
+            } else {
+                val routeHeadKey = "${rt.routeId}|${rt.directionId}|${rt.headsign.lowercase(Locale.ROOT)}"
+                if (routeHeadKey !in activeRouteHeadsigns) {
+                    inactiveIndicesByKey.getOrPut(routeHeadKey) { mutableListOf() }.add(idx)
+                }
+            }
+        }
+
+        // Échantillonner jusqu'à 160 trajets répartis sur toute la journée par couple ligne/sens sans service actif
+        // pour couvrir aussi bien les courses du matin, de l'après-midi et de la soirée.
+        val maxInactiveSamplesPerKey = 160
+        for ((_, indices) in inactiveIndicesByKey) {
+            if (indices.size <= maxInactiveSamplesPerKey) {
+                for (idx in indices) {
+                    val rt = rawTrips[idx]
+                    map[rt.tripId] = TripMeta(
+                        routeId = rt.routeId,
+                        serviceId = rt.serviceId,
+                        headsign = rt.headsign,
+                        directionId = rt.directionId,
+                        isActive = false,
+                        collectRouteStops = true
+                    )
+                }
+            } else {
+                val step = indices.size.toDouble() / maxInactiveSamplesPerKey
+                var cursor = 0.0
+                var picked = 0
+                while (picked < maxInactiveSamplesPerKey && cursor < indices.size) {
+                    val rt = rawTrips[indices[cursor.toInt().coerceAtMost(indices.lastIndex)]]
+                    map[rt.tripId] = TripMeta(
+                        routeId = rt.routeId,
+                        serviceId = rt.serviceId,
+                        headsign = rt.headsign,
+                        directionId = rt.directionId,
+                        isActive = false,
+                        collectRouteStops = true
+                    )
+                    cursor += step
+                    picked++
+                }
             }
         }
         return map

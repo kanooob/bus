@@ -48,5 +48,6 @@ data class DepartureComparison(
     val comparisonLabel: String,                   // "17:16 GTFS ➔ 17:17 Temps réel [+1 min]"
     val iconUrl: String? = null,                   // URL du PNG officiel (liste-des-icones-des-lignes)
     val isDelayIndeterminate: Boolean = false,     // true si retard aberrant / sans horaire théorique concordant
-    val rawDelayMinutes: Int? = null               // Écart brut en minutes avant garde-fou (affiché dans Plus d'info)
+    val rawDelayMinutes: Int? = null,              // Écart brut en minutes avant garde-fou (affiché dans Plus d'info)
+    val hasRealGtfsMatch: Boolean = false          // true si comparé aux horaires GTFS réels (et non au tableau de secours)
 )

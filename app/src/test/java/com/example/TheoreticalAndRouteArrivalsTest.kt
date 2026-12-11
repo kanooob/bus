@@ -55,7 +55,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class TheoreticalAndRouteArrivalsTest {
 
     @get:Rule
@@ -515,5 +515,89 @@ class TheoreticalAndRouteArrivalsTest {
         composeTestRule.onNodeWithText("10:30").assertIsDisplayed()
         assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_1").fetchSemanticsNodes().size)
         assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_2").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `RouteStopsModal shows interpolated GTFS and OpenData fallback arrival times when non-timepoints or missing GTFS`() {
+        val targetCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.MARCH)
+            set(Calendar.DAY_OF_MONTH, 10)
+            set(Calendar.HOUR_OF_DAY, 14)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+        }
+
+        val zipBytes = buildGtfsZipBytes(
+            mapOf(
+                "routes.txt" to """
+                    route_id,route_short_name,route_long_name,route_color,route_text_color
+                    R_T1,T1,Temporis T1,E30613,FFFFFF
+                """.trimIndent(),
+                "stops.txt" to """
+                    stop_id,stop_name
+                    S1,Place de Verdun
+                    S2,Pôle Bosquet
+                    S3,Les Halles - Despourrins
+                    S4,PAU Cité Multimédia
+                """.trimIndent(),
+                "calendar.txt" to """
+                    service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+                    SRV_SEM,1,1,1,1,1,0,0,20260101,20261231
+                """.trimIndent(),
+                "trips.txt" to """
+                    route_id,service_id,trip_id,trip_headsign,direction_id
+                    R_T1,SRV_SEM,TRIP_1410,PAU Cité Multimédia,0
+                """.trimIndent(),
+                "stop_times.txt" to """
+                    trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                    TRIP_1410,14:04:00,14:04:00,S1,1
+                    TRIP_1410,,,S2,2
+                    TRIP_1410,,,S3,3
+                    TRIP_1410,14:16:00,14:16:00,S4,4
+                """.trimIndent()
+            )
+        )
+        assertNotNull(GtfsScheduleIndex.updateFromZipBytes(zipBytes, targetCal))
+
+        val repo = RouteStopsRepository()
+        val depT1 = DepartureComparison(
+            id = "live_t1_1408",
+            lineRef = "T1",
+            lineName = "Temporis T1",
+            destinationName = "PAU Cité Multimédia",
+            routeColorHex = "E30613",
+            routeTextColorHex = "FFFFFF",
+            aimedDepartureTimeFormatted = "14:08",
+            expectedDepartureTimeFormatted = "14:10",
+            delayMinutes = 2,
+            status = DepartureStatus.DELAYED,
+            isRealTime = true,
+            minutesUntilDeparture = 10L,
+            comparisonLabel = "14:08 -> 14:10"
+        )
+
+        val detail = repo.getRouteDetail(depT1, currentStopName = "Pôle Bosquet", isTerminusAtTop = false)
+        val bySeq = detail.stops.associateBy { it.sequenceIndex }
+        assertNull(bySeq[1]!!.arrivalTimeFormatted)
+        assertEquals("14:10", bySeq[2]!!.arrivalTimeFormatted)
+        assertEquals("14:14", bySeq[3]!!.arrivalTimeFormatted)
+        assertEquals("14:18", bySeq[4]!!.arrivalTimeFormatted)
+
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                RouteStopsModal(
+                    routeDetail = detail,
+                    currentStopName = "Pôle Bosquet",
+                    isDarkTheme = false,
+                    onStopSelected = {},
+                    onDismissRequest = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("stop_arrival_time_2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_4").assertIsDisplayed()
     }
 }
