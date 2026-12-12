@@ -176,10 +176,11 @@ fun WidgetLivePreviewCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = displayedStopName,
-                    color = primaryText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = displayedStopName.uppercase(Locale.FRANCE),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        color = primaryText,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -317,17 +318,19 @@ fun WidgetLivePreviewCard(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = dep.destinationName,
-                                color = primaryText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = primaryText,
+                                    fontWeight = FontWeight.Normal
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (config.densityMode == WidgetDensityMode.STANDARD) {
                                 Text(
                                     text = IdelisWidgetHelper.formatStatusSubtitle(dep),
-                                    color = delayColor,
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = delayColor
+                                    ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -342,10 +345,11 @@ fun WidgetLivePreviewCard(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = IdelisWidgetHelper.formatWaitingTime(dep, config.timeDisplayMode),
-                                color = pillTextColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = IdelisWidgetHelper.formatWaitingTime(dep, config.timeDisplayMode).uppercase(Locale.FRANCE),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = pillTextColor,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
                                 maxLines = 1,
                                 softWrap = false
                             )

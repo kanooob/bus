@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.RouteLineDetail
 import com.example.data.model.RouteStopItem
+import java.util.Locale
 import com.example.ui.theme.IdelisGold
 import com.example.ui.theme.SketchWhite
 import com.example.ui.theme.TransitDarkBg
@@ -250,9 +251,9 @@ fun RouteStopsModal(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = routeDetail.lineLabel,
+                                text = routeDetail.lineLabel.uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Black,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = textPrimaryColor
                                 ),
                                 maxLines = 1,
@@ -361,9 +362,9 @@ fun RouteStopsModal(
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Text(
-                        text = routeDetail.terminusName,
+                        text = routeDetail.terminusName.uppercase(Locale.FRANCE),
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 20.sp,
                             lineHeight = 24.sp,
                             color = textPrimaryColor
@@ -553,7 +554,7 @@ fun RouteStopsModal(
 
             HorizontalDivider(color = dividerColor, thickness = 1.dp)
 
-            // 3. Liste complète et ordonnée des arrêts (Terminus en haut -> Début en bas)
+            // 3. Liste complète et ordonnée des arrêts (Début en haut -> Terminus en bas)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -751,20 +752,20 @@ private fun RouteStopTimelineRow(
     val topTrackColor = if (isTopSegmentPassed) trackPassedColor else trackUpcomingColor
     val bottomTrackColor = if (isBottomSegmentPassed) trackPassedColor else trackUpcomingColor
 
-    // Toujours garder une lisibilité à 100 % sur le dernier arrêt, le départ, le terminus et l'arrêt actuel
-    val isKeyStop = item.isCurrentStop || item.isTerminus || item.isStart || isLastItem
+    // Toujours garder une lisibilité à 100 % sur le départ, le terminus et l'arrêt actuel
+    val isKeyStop = item.isCurrentStop || item.isTerminus || item.isStart
     val contentAlpha = if (item.isPassedBeforeCurrent && !isKeyStop) 0.78f else 1f
 
     val rowContainerColor = when {
         item.isCurrentStop -> routeColor.copy(alpha = if (isDarkTheme) 0.18f else 0.11f)
         item.isTerminus -> routeColor.copy(alpha = if (isDarkTheme) 0.12f else 0.06f)
-        item.isStart || isLastItem -> Color(0xFF1976D2).copy(alpha = if (isDarkTheme) 0.16f else 0.08f)
+        item.isStart -> Color(0xFF1976D2).copy(alpha = if (isDarkTheme) 0.16f else 0.08f)
         else -> Color.Transparent
     }
     val rowBorderColor = when {
         item.isCurrentStop -> routeColor.copy(alpha = 0.70f)
         item.isTerminus -> routeColor.copy(alpha = 0.35f)
-        item.isStart || isLastItem -> Color(0xFF1976D2).copy(alpha = 0.42f)
+        item.isStart -> Color(0xFF1976D2).copy(alpha = 0.42f)
         else -> null
     }
 
@@ -862,7 +863,7 @@ private fun RouteStopTimelineRow(
                         )
                     }
                 }
-                item.isStart || isLastItem -> {
+                item.isStart -> {
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -917,10 +918,13 @@ private fun RouteStopTimelineRow(
                         ) {
                             Text(
                                 text = "TERMINUS",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.5.sp,
-                                color = if (isDarkTheme) Color.White else textPrimaryColor,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = if (isDarkTheme) Color.White else textPrimaryColor
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -933,10 +937,13 @@ private fun RouteStopTimelineRow(
                         ) {
                             Text(
                                 text = "DÉPART DE LA LIGNE",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.5.sp,
-                                color = if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1565C0),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1565C0)
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -962,10 +969,13 @@ private fun RouteStopTimelineRow(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = "VOUS ÊTES ICI",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.4.sp,
-                                    color = if (isDarkTheme) Color.White else textPrimaryColor,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.4.sp,
+                                        color = if (isDarkTheme) Color.White else textPrimaryColor
+                                    ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -978,8 +988,7 @@ private fun RouteStopTimelineRow(
             Text(
                 text = item.stopName,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (isKeyStop) FontWeight.Black else FontWeight.SemiBold,
-                    fontSize = if (isKeyStop) 16.sp else 15.sp,
+                    fontWeight = if (isKeyStop) FontWeight.SemiBold else FontWeight.Normal,
                     color = textPrimaryColor
                 ),
                 maxLines = 2,
@@ -989,8 +998,7 @@ private fun RouteStopTimelineRow(
             if (!item.commune.isNullOrBlank()) {
                 Text(
                     text = item.commune,
-                    fontSize = 11.5.sp,
-                    color = textSecondaryColor,
+                    style = MaterialTheme.typography.bodySmall.copy(color = textSecondaryColor),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

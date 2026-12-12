@@ -234,7 +234,7 @@ class WidgetMenuRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("pin_widget_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Widgets d'écran d'accueil").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Widgets d'écran d'accueil", ignoreCase = true).assertIsDisplayed()
     }
 
     @Test

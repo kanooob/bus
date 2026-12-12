@@ -338,6 +338,9 @@ class IdelisExploreService(
                 }
             }
 
+            iconsMap["COXI"] = com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
+            iconsMap["COXITIS"] = com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
+
             Log.d(TAG, "${iconsMap.size} icônes de lignes enregistrées")
             Result.success(iconsMap)
         } catch (e: Exception) {

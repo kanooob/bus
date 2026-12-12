@@ -404,19 +404,19 @@ fun SettingsModal(
                         Column(modifier = Modifier.weight(1f)) {
                             if (selectedCategory != null) {
                                 Text(
-                                    text = "Paramètres",
+                                    text = "Paramètres".uppercase(Locale.FRANCE),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = primaryColor,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.SemiBold
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                text = selectedCategory?.title ?: "Paramètres",
+                                text = (selectedCategory?.title ?: "Paramètres").uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Black,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = contentColor
                                 ),
                                 maxLines = 1,
@@ -1819,8 +1819,8 @@ fun SettingsModal(
                 onDismissRequest = { activeDialog = null },
                 title = {
                     Text(
-                        text = "À propos",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        text = "À propos".uppercase(Locale.FRANCE),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 },
                 text = {
@@ -1856,9 +1856,9 @@ fun SettingsModal(
                                 }
                                 Column {
                                     Text(
-                                        text = "Mon Fébus",
+                                        text = "Mon Fébus".uppercase(Locale.FRANCE),
                                         style = MaterialTheme.typography.titleMedium.copy(
-                                            fontWeight = FontWeight.Black,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = primaryColor
                                         )
                                     )
@@ -1965,8 +1965,8 @@ fun SettingsModal(
                 onDismissRequest = { activeDialog = null },
                 title = {
                     Text(
-                        text = "Sauvegarde et restauration",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        text = "Sauvegarde et restauration".uppercase(Locale.FRANCE),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 },
                 text = {
@@ -2038,7 +2038,10 @@ fun SettingsModal(
                 },
                 confirmButton = {
                     TextButton(onClick = { activeDialog = null }) {
-                        Text("Fermer")
+                        Text(
+                            text = "Fermer".uppercase(Locale.FRANCE),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
                     }
                 }
             )
@@ -2056,8 +2059,8 @@ fun SettingsModal(
                 onDismissRequest = { activeDialog = null },
                 title = {
                     Text(
-                        text = "Configuration réseau / API",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        text = "Configuration réseau / API".uppercase(Locale.FRANCE),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 },
                 text = {
@@ -2230,9 +2233,9 @@ private fun SettingsCategoryMenuCard(
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = category.title,
+                    text = category.title.uppercase(Locale.FRANCE),
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = contentColor
                     )
                 )
@@ -2305,11 +2308,11 @@ private fun SettingsSectionGroup(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = sectionTitle,
+            text = sectionTitle.uppercase(Locale.FRANCE),
             style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.SemiBold,
                 color = primaryColor,
-                letterSpacing = 0.3.sp
+                letterSpacing = 0.4.sp
             ),
             modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
         )
@@ -2350,7 +2353,7 @@ private fun SettingsOptionRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Normal,
                         color = contentColor
                     )
                 )
@@ -2423,7 +2426,7 @@ private fun SettingsSwitchRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Normal,
                     color = contentColor
                 )
             )
@@ -2542,8 +2545,8 @@ private fun <T> SingleChoiceSettingsDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                text = title.uppercase(Locale.FRANCE),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
         },
         text = {

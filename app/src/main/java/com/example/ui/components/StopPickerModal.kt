@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -424,9 +425,9 @@ fun StopPickerModal(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Choisir l'arrêt",
+                        text = "Choisir l'arrêt".uppercase(Locale.FRANCE),
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.SemiBold,
                             color = titleColor
                         )
                     )
@@ -473,9 +474,12 @@ fun StopPickerModal(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Sélectionner l'arrêt le plus proche",
-                            fontWeight = FontWeight.Black,
-                            fontSize = 13.5.sp
+                            text = "Sélectionner l'arrêt le plus proche".uppercase(Locale.FRANCE),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.2.sp
+                            )
                         )
                     }
                 }

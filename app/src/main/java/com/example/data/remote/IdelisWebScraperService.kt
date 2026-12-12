@@ -1219,11 +1219,18 @@ class IdelisWebScraperService(
             val routeColor = getLineColorHex(dep.lineRef)
             val routeTextColor = com.example.data.repository.IdelisRepository.computeContrastTextHex(routeColor)
 
-            // Calcul de l'heure estimée au format HH:mm
-            val timeCal = Calendar.getInstance(parisTz).apply {
-                add(Calendar.MINUTE, waitMins.toInt())
+            // Calcul de l'heure estimée au format HH:mm (ou heure explicite normalisée si fournie)
+            val explicitClockMatch = Regex("""(\d{1,2})\s*[:hH]\s*(\d{2})""").find(dep.timeText)
+            val clockTime = if (explicitClockMatch != null) {
+                val h = (explicitClockMatch.groupValues[1].toIntOrNull() ?: 0) % 24
+                val m = (explicitClockMatch.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 59)
+                String.format(Locale.FRANCE, "%02d:%02d", h, m)
+            } else {
+                val timeCal = Calendar.getInstance(parisTz).apply {
+                    add(Calendar.MINUTE, waitMins.toInt())
+                }
+                String.format(Locale.FRANCE, "%02d:%02d", timeCal.get(Calendar.HOUR_OF_DAY), timeCal.get(Calendar.MINUTE))
             }
-            val formattedTime = String.format(Locale.FRANCE, "%02d:%02d", timeCal.get(Calendar.HOUR_OF_DAY), timeCal.get(Calendar.MINUTE))
 
             val quaiLabel = extractQuaiLabel(dep.stopQuai)
             DepartureComparison(
@@ -1233,10 +1240,8 @@ class IdelisWebScraperService(
                 destinationName = dep.direction + (quaiLabel?.let { " ($it)" } ?: ""),
                 routeColorHex = routeColor,
                 routeTextColorHex = routeTextColor,
-                aimedDepartureTimeFormatted = if (dep.timeText.contains(":")) dep.timeText else formattedTime,
-                expectedDepartureTimeFormatted = if (dep.isRealTime) {
-                    if (waitMins <= 0) "Imminent" else "Dans $waitMins min"
-                } else null,
+                aimedDepartureTimeFormatted = clockTime,
+                expectedDepartureTimeFormatted = if (dep.isRealTime) clockTime else null,
                 delayMinutes = 0,
                 status = DepartureStatus.ON_TIME,
                 isRealTime = dep.isRealTime,
@@ -1344,7 +1349,7 @@ class IdelisWebScraperService(
             }
 
             val diffMs = target.timeInMillis - now.timeInMillis
-            return (diffMs / 60000L).coerceAtLeast(0).toInt()
+            return if (diffMs > 0L) ((diffMs + 30_000L) / 60_000L).toInt() else 0
         }
 
         return 0

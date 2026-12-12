@@ -105,17 +105,19 @@ fun DepartureCard(
 
                     Column {
                         Text(
-                            text = departure.destinationName,
+                            text = IdelisDisplayFormatter.formatDestinationFull(departure.destinationName),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary
                             ),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
-                            text = departure.lineName,
+                            text = IdelisDisplayFormatter.formatLineLabel(departure.lineRef),
                             style = MaterialTheme.typography.bodySmall.copy(color = TextMuted),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }

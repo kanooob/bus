@@ -227,13 +227,13 @@ class RouteStopsRepository(
     /**
      * Génère la structure détaillée d'une ligne de bus avec l'ensemble de ses arrêts ordonnés
      * selon le sens de circulation du bus sélectionné.
-     * Par défaut, 'isTerminusAtTop' est true : Terminus en haut, Début en bas.
+     * Par défaut, 'isTerminusAtTop' est false : Début en haut, Terminus en bas.
      */
     fun getRouteDetail(
         departure: DepartureComparison,
         currentStopName: String,
         chosenDirection: String? = null,
-        isTerminusAtTop: Boolean = true,
+        isTerminusAtTop: Boolean = false,
         isLoadingStops: Boolean = false
     ): RouteLineDetail {
         val cleanLineCode = cleanLineRef(departure.lineRef)
@@ -438,7 +438,7 @@ class RouteStopsRepository(
             )
         }
 
-        // 7. Terminus en haut et Début en bas par défaut
+        // 7. Début en haut et Terminus en bas par défaut
         val finalOrderedStops = if (isTerminusAtTop) {
             itemsInTravelOrder.asReversed()
         } else {

@@ -68,6 +68,7 @@ import com.example.data.model.IdelisPeriod
 import com.example.data.model.TrafficAlert
 import com.example.ui.theme.StatusDelayed
 import com.example.ui.theme.StatusGreen
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -180,9 +181,9 @@ fun TrafficInfoModal(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Info Trafic",
+                        text = "Info Trafic".uppercase(Locale.FRANCE),
                         style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.SemiBold,
                             color = titleColor
                         )
                     )
@@ -285,10 +286,10 @@ fun TrafficInfoModal(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = activePeriod.label,
-                        style = MaterialTheme.typography.bodySmall.copy(
+                        text = activePeriod.label.uppercase(Locale.FRANCE),
+                        style = MaterialTheme.typography.labelMedium.copy(
                             color = contentColor,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -463,9 +464,9 @@ fun TrafficInfoModal(
                                 }
 
                                 Text(
-                                    text = alert.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Black,
+                                    text = alert.title.uppercase(Locale.FRANCE),
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
                                         color = contentColor
                                     )
                                 )
@@ -475,8 +476,7 @@ fun TrafficInfoModal(
                                     Text(
                                         text = alert.messageText,
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            color = contentColor,
-                                            lineHeight = 18.sp
+                                            color = contentColor
                                         )
                                     )
                                 }
@@ -525,10 +525,11 @@ fun TrafficInfoModal(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Voir le plan",
-                                            color = primaryColor,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
+                                            text = "Voir le plan".uppercase(Locale.FRANCE),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                color = primaryColor,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         )
                                     }
                                 }

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.viewmodel.WelcomeDownloadState
+import java.util.Locale
 
 @Composable
 fun WelcomeScreen(
@@ -104,9 +105,9 @@ fun WelcomeScreen(
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
-                    text = stringResource(R.string.welcome_title),
+                    text = stringResource(R.string.welcome_title).uppercase(Locale.FRANCE),
                     style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground
                     ),
                     textAlign = TextAlign.Center
@@ -127,8 +128,7 @@ fun WelcomeScreen(
                 Text(
                     text = stringResource(R.string.welcome_first_sync_note),
                     style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 8.dp)
@@ -161,9 +161,9 @@ fun WelcomeScreen(
                                     welcomeState.isCompleted && welcomeState.hasPartialError ->
                                         stringResource(R.string.welcome_error_title)
                                     else -> welcomeState.currentStepText
-                                },
+                                }.uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (welcomeState.isCompleted && welcomeState.hasPartialError) {
                                         MaterialTheme.colorScheme.error
                                     } else {
@@ -176,7 +176,7 @@ fun WelcomeScreen(
                             Text(
                                 text = "${(animatedProgress * 100).toInt()} %",
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             )
@@ -259,8 +259,8 @@ fun WelcomeScreen(
                             .testTag("welcome_continue_button")
                     ) {
                         Text(
-                            text = stringResource(R.string.welcome_continue_button),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            text = stringResource(R.string.welcome_continue_button).uppercase(Locale.FRANCE),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
@@ -287,8 +287,8 @@ fun WelcomeScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.welcome_retry_button),
-                                fontWeight = FontWeight.Bold
+                                text = stringResource(R.string.welcome_retry_button).uppercase(Locale.FRANCE),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
@@ -302,7 +302,7 @@ fun WelcomeScreen(
                             .testTag("welcome_skip_button")
                     ) {
                         Text(
-                            text = stringResource(R.string.welcome_skip_button),
+                            text = stringResource(R.string.welcome_skip_button).uppercase(Locale.FRANCE),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

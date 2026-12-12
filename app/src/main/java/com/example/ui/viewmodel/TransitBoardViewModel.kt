@@ -42,10 +42,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,7 +77,6 @@ data class WelcomeDownloadState(
 data class TransitBoardUiState(
     val showWelcomeScreen: Boolean = false,
     val welcomeState: WelcomeDownloadState = WelcomeDownloadState(),
-    val showAllDepartures: Boolean = false,
     val currentTab: AppTab = AppTab.DEPARTURES,
     val selectedStop: GtfsStop? = null,
     val departures: List<DepartureComparison> = emptyList(),
@@ -233,7 +234,7 @@ class TransitBoardViewModel(
             lastGtfsSyncTimestamp = preferencesManager?.getLastGtfsSyncTimestamp() ?: 0L,
             activePeriod = repository.getCurrentPeriod(),
             usageStatsEnabled = preferencesManager?.isUsageStatsEnabled() ?: true,
-            currentVersionRelease = preferencesManager?.getCachedCurrentVersionRelease(BuildConfig.VERSION_NAME)
+            currentVersionRelease = null
         )
     )
     val uiState: StateFlow<TransitBoardUiState> = _uiState.asStateFlow()
@@ -278,6 +279,10 @@ class TransitBoardViewModel(
     @Volatile
     private var lastDeparturesRefreshCompletedAtMs: Long = 0L
 
+    @Volatile
+    private var remainingRefreshSeconds: Int =
+        (preferencesManager?.getInAppRefreshFrequency() ?: InAppRefreshFrequency.EVERY_1_MIN).intervalSeconds
+
     private val stopUiCache = ConcurrentHashMap<String, Pair<Long, DeparturesResult>>()
 
     companion object {
@@ -290,7 +295,9 @@ class TransitBoardViewModel(
         startAutoRefreshTicker()
         startPeriodicSyncJob()
         startTrafficRefreshJob()
-        syncTrafficBackgroundSchedule()
+        viewModelScope.launch(Dispatchers.IO) {
+            syncTrafficBackgroundSchedule()
+        }
 
         if (initialShowWelcome) {
             // Premier lancement : tout télécharger proprement pendant l'écran de bienvenue
@@ -339,8 +346,21 @@ class TransitBoardViewModel(
             }
             // Différer la décompression GTFS et les tâches secondaires pour laisser le direct s'afficher en priorité
             viewModelScope.launch {
-                delay(450L)
+                delay(950L)
                 refreshJob?.join()
+                yield()
+                val cachedRelease = withContext(Dispatchers.IO) {
+                    preferencesManager?.getCachedCurrentVersionRelease(BuildConfig.VERSION_NAME)
+                }
+                if (cachedRelease != null) {
+                    _uiState.update { current ->
+                        if (current.currentVersionRelease == null) {
+                            current.copy(currentVersionRelease = cachedRelease)
+                        } else {
+                            current
+                        }
+                    }
+                }
                 repository.hydrateScheduleAndStopsFromDiskIfNeeded()
                 reenrichCurrentDeparturesInPlace()
                 downloadDataOnLaunch()
@@ -353,22 +373,33 @@ class TransitBoardViewModel(
         }
     }
 
-    private fun reenrichCurrentDeparturesInPlace() {
-        _uiState.update { current ->
-            if (current.departures.isEmpty() && current.notServedEntries.isEmpty()) return@update current
-            val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
-            val currentFilter = current.selectedLineFilter
+    private suspend fun reenrichCurrentDeparturesInPlace() {
+        val snapshot = _uiState.value
+        if (snapshot.departures.isEmpty() && snapshot.notServedEntries.isEmpty()) return
+        val computed = withContext(Dispatchers.Default) {
+            val reenriched = repository.reenrichDeparturesWithCurrentCaches(snapshot.departures, snapshot.selectedStop)
+            val currentFilter = snapshot.selectedLineFilter
             val reenrichedFiltered = if (currentFilter != null) {
                 reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
             } else {
                 reenriched
             }
-            val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
-            current.copy(
-                departures = reenriched,
-                filteredDepartures = reenrichedFiltered,
-                notServedEntries = reenrichedNotServed
-            )
+            val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(snapshot.notServedEntries)
+            Triple(reenriched, reenrichedFiltered, reenrichedNotServed)
+        }
+        _uiState.update { current ->
+            if (current.departures == snapshot.departures &&
+                current.notServedEntries == snapshot.notServedEntries &&
+                current.selectedLineFilter == snapshot.selectedLineFilter
+            ) {
+                current.copy(
+                    departures = computed.first,
+                    filteredDepartures = computed.second,
+                    notServedEntries = computed.third
+                )
+            } else {
+                current
+            }
         }
     }
 
@@ -571,10 +602,6 @@ class TransitBoardViewModel(
         startWelcomeDownload()
     }
 
-    fun toggleShowAllDepartures() {
-        _uiState.update { it.copy(showAllDepartures = !it.showAllDepartures) }
-    }
-
     private fun sendDailyUsageStatsPingOnLaunch() {
         val pm = preferencesManager ?: return
         if (!pm.isUsageStatsEnabled()) return
@@ -610,15 +637,43 @@ class TransitBoardViewModel(
                 forceRefresh = false,
                 skipGtfsZip = shouldSyncGtfsNow
             )
-            _uiState.update { current ->
-                val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
-                val currentFilter = current.selectedLineFilter
+            val snapshot = _uiState.value
+            val reenrichedTriple = withContext(Dispatchers.Default) {
+                val reenriched = repository.reenrichDeparturesWithCurrentCaches(snapshot.departures, snapshot.selectedStop)
+                val currentFilter = snapshot.selectedLineFilter
                 val reenrichedFiltered = if (currentFilter != null) {
                     reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
                 } else {
                     reenriched
                 }
-                val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+                val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(snapshot.notServedEntries)
+                Triple(reenriched, reenrichedFiltered, reenrichedNotServed)
+            }
+            _uiState.update { current ->
+                val sameInputs = current.departures == snapshot.departures &&
+                    current.selectedStop?.stopId == snapshot.selectedStop?.stopId &&
+                    current.selectedLineFilter == snapshot.selectedLineFilter &&
+                    current.notServedEntries == snapshot.notServedEntries
+                val reenriched = if (sameInputs) {
+                    reenrichedTriple.first
+                } else {
+                    repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
+                }
+                val reenrichedFiltered = if (sameInputs) {
+                    reenrichedTriple.second
+                } else {
+                    val currentFilter = current.selectedLineFilter
+                    if (currentFilter != null) {
+                        reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
+                    } else {
+                        reenriched
+                    }
+                }
+                val reenrichedNotServed = if (sameInputs) {
+                    reenrichedTriple.third
+                } else {
+                    repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+                }
                 current.selectedStop?.stopId?.let { stopId ->
                     stopUiCache[stopId]?.let { (_, cachedRes) ->
                         stopUiCache[stopId] = System.currentTimeMillis() to cachedRes.copy(
@@ -670,7 +725,7 @@ class TransitBoardViewModel(
 
     private fun loadStops() {
         viewModelScope.launch {
-            repository.getAllStops().collectLatest { stops ->
+            repository.getAllStops().distinctUntilChanged().collectLatest { stops ->
                 _uiState.update { current ->
                     val currentSelected = current.selectedStop
                     val defaultStop = if (currentSelected != null) {
@@ -899,6 +954,7 @@ class TransitBoardViewModel(
 
     fun setInAppRefreshFrequency(freq: InAppRefreshFrequency) {
         preferencesManager?.saveInAppRefreshFrequency(freq)
+        remainingRefreshSeconds = freq.intervalSeconds
         _uiState.update {
             it.copy(
                 inAppRefreshFrequency = freq,
@@ -1059,6 +1115,7 @@ class TransitBoardViewModel(
             repository.webScraperService.customQueryParam = queryParam
             repository.siriService.customEndpoint = siriUrl
 
+            remainingRefreshSeconds = inAppFreq.intervalSeconds
             _uiState.update {
                 it.copy(
                     themeMode = theme,
@@ -1151,6 +1208,7 @@ class TransitBoardViewModel(
         }
         val cachedResult = cachedPair?.second
 
+        remainingRefreshSeconds = interval
         _uiState.update { current ->
             if (cachedResult != null) {
                 val reenriched = repository.reenrichDeparturesWithCurrentCaches(cachedResult.departures, stop)
@@ -1162,7 +1220,6 @@ class TransitBoardViewModel(
                     filteredDepartures = reenriched,
                     availableLines = reenriched.map { it.lineRef }.distinct(),
                     selectedLineFilter = null,
-                    showAllDepartures = false,
                     isLoading = false,
                     isDeparturesLoading = false,
                     isManualRefreshing = false,
@@ -1183,7 +1240,6 @@ class TransitBoardViewModel(
                     filteredDepartures = emptyList(),
                     availableLines = emptyList(),
                     selectedLineFilter = null,
-                    showAllDepartures = false,
                     isLoading = true,
                     isDeparturesLoading = true,
                     isManualRefreshing = false,
@@ -1558,7 +1614,7 @@ class TransitBoardViewModel(
             startName = "",
             totalStopsCount = 0,
             stops = emptyList(),
-            isTerminusAtTop = true,
+            isTerminusAtTop = false,
             quaiLabel = com.example.data.remote.IdelisWebScraperService.extractQuaiLabel(departure.destinationName),
             waitMinutes = departure.minutesUntilDeparture,
             aimedTimeFormatted = departure.aimedDepartureTimeFormatted.takeIf { it.isNotBlank() },
@@ -1582,7 +1638,7 @@ class TransitBoardViewModel(
         val activeDep = stateSnapshot.selectedDepartureForRouteDetail ?: return
         if (expectedDepartureId != null && activeDep.id != expectedDepartureId) return
         val stopName = stateSnapshot.selectedStop?.stopName ?: "Pôle Bosquet"
-        val isTerminusAtTop = stateSnapshot.selectedRouteDetail?.isTerminusAtTop ?: true
+        val isTerminusAtTop = false
 
         val computed = withContext(Dispatchers.Default) {
             repository.getRouteDetail(
@@ -1816,6 +1872,7 @@ class TransitBoardViewModel(
                 }
 
                 val nextInterval = _uiState.value.inAppRefreshFrequency.intervalSeconds
+                remainingRefreshSeconds = nextInterval
 
                 if (result.isError) {
                     val errMsg = result.errorMessage ?: result.statusMessage
@@ -1941,6 +1998,7 @@ class TransitBoardViewModel(
                     fallback = "Impossible de récupérer les prochains passages. Vérifiez votre connexion."
                 )
                 val nextInterval = _uiState.value.inAppRefreshFrequency.intervalSeconds
+                remainingRefreshSeconds = nextInterval
                 _uiState.update { current ->
                     val hasExistingData = current.departures.isNotEmpty() || current.isStopNotServed
                     current.copy(
@@ -1966,18 +2024,20 @@ class TransitBoardViewModel(
         tickerJob = viewModelScope.launch {
             while (isActive) {
                 delay(1000L)
-                val currentFreq = _uiState.value.inAppRefreshFrequency
+                val state = _uiState.value
+                val currentFreq = state.inAppRefreshFrequency
                 val isPaused = !isAppInForeground ||
-                    _uiState.value.isAutoRefreshPaused ||
+                    state.isAutoRefreshPaused ||
                     currentFreq == InAppRefreshFrequency.ON_OPEN_OR_STOP_CHANGE ||
                     currentFreq.intervalSeconds <= 0
                 if (!isPaused) {
-                    val remaining = _uiState.value.secondsUntilRefresh - 1
+                    val remaining = remainingRefreshSeconds - 1
                     if (remaining <= 0) {
+                        remainingRefreshSeconds = currentFreq.intervalSeconds
                         _uiState.update { it.copy(secondsUntilRefresh = currentFreq.intervalSeconds) }
                         refreshDepartures(isManual = false, forceRefresh = true)
                     } else {
-                        _uiState.update { it.copy(secondsUntilRefresh = remaining) }
+                        remainingRefreshSeconds = remaining
                     }
                 }
             }
@@ -2007,15 +2067,43 @@ class TransitBoardViewModel(
                 _uiState.update { it.copy(lastGtfsSyncTimestamp = now) }
             }
 
-            _uiState.update { current ->
-                val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
-                val currentFilter = current.selectedLineFilter
+            val snapshot = _uiState.value
+            val reenrichedTriple = withContext(Dispatchers.Default) {
+                val reenriched = repository.reenrichDeparturesWithCurrentCaches(snapshot.departures, snapshot.selectedStop)
+                val currentFilter = snapshot.selectedLineFilter
                 val reenrichedFiltered = if (currentFilter != null) {
                     reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
                 } else {
                     reenriched
                 }
-                val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+                val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(snapshot.notServedEntries)
+                Triple(reenriched, reenrichedFiltered, reenrichedNotServed)
+            }
+            _uiState.update { current ->
+                val sameInputs = current.departures == snapshot.departures &&
+                    current.selectedStop?.stopId == snapshot.selectedStop?.stopId &&
+                    current.selectedLineFilter == snapshot.selectedLineFilter &&
+                    current.notServedEntries == snapshot.notServedEntries
+                val reenriched = if (sameInputs) {
+                    reenrichedTriple.first
+                } else {
+                    repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
+                }
+                val reenrichedFiltered = if (sameInputs) {
+                    reenrichedTriple.second
+                } else {
+                    val currentFilter = current.selectedLineFilter
+                    if (currentFilter != null) {
+                        reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
+                    } else {
+                        reenriched
+                    }
+                }
+                val reenrichedNotServed = if (sameInputs) {
+                    reenrichedTriple.third
+                } else {
+                    repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+                }
                 current.selectedStop?.stopId?.let { stopId ->
                     stopUiCache[stopId]?.let { (_, cachedRes) ->
                         stopUiCache[stopId] = System.currentTimeMillis() to cachedRes.copy(

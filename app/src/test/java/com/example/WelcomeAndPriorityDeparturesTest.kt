@@ -3,10 +3,12 @@ package com.example
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.IdelisDatabase
 import com.example.data.local.OpenDataCacheManager
@@ -24,7 +26,6 @@ import com.example.data.remote.IdelisWebScraperService
 import com.example.data.repository.IdelisRepository
 import com.example.ui.screens.TransitBoardScreen
 import com.example.ui.screens.WelcomeScreen
-import com.example.ui.screens.selectImportantDepartures
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.TransitBoardViewModel
 import com.example.ui.viewmodel.WelcomeDownloadState
@@ -46,7 +47,7 @@ import java.net.UnknownHostException
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class WelcomeAndPriorityDeparturesTest {
 
     @get:Rule
@@ -147,45 +148,6 @@ class WelcomeAndPriorityDeparturesTest {
     }
 
     @Test
-    fun `selectImportantDepartures keeps earliest bus per line and direction and preserves chronological order`() {
-        fun dep(id: String, line: String, dir: String, min: Long) = DepartureComparison(
-            id = id,
-            lineRef = line,
-            lineName = "Ligne $line",
-            destinationName = dir,
-            routeColorHex = "FFC107",
-            routeTextColorHex = "111111",
-            aimedDepartureTimeFormatted = "12:0$min",
-            expectedDepartureTimeFormatted = "12:0$min",
-            delayMinutes = 0,
-            status = DepartureStatus.ON_TIME,
-            isRealTime = true,
-            minutesUntilDeparture = min,
-            comparisonLabel = "À l'heure"
-        )
-
-        val busyStop = listOf(
-            dep("f_gare_1", "F", "PAU Gare de Pau", 2),
-            dep("t1_univ_1", "T1", "Université", 4),
-            dep("f_gare_2", "F", "Gare de Pau Quai A", 12),
-            dep("t2_jurancon_1", "T2", "Jurançon", 14),
-            dep("f_hopital_1", "F", "Hôpital", 15),
-            dep("t1_univ_2", "T1", "Université", 19),
-            dep("t3_lescar_1", "T3", "Lescar", 22),
-            dep("f_gare_3", "F", "Gare de Pau", 25),
-            dep("t4_lalanne_1", "T4", "Lalanne", 28)
-        )
-
-        val essential = selectImportantDepartures(busyStop)
-        assertTrue(essential.size >= 6)
-        assertTrue(essential.size < busyStop.size)
-        assertTrue(essential.any { it.id == "f_gare_1" })
-        assertTrue(essential.any { it.id == "t1_univ_1" })
-        assertTrue(essential.any { it.id == "t4_lalanne_1" })
-        assertFalse(essential.any { it.id == "f_gare_3" })
-    }
-
-    @Test
     fun `WelcomeScreen displays progress and triggers continue action when ready`() {
         var continued = false
         composeTestRule.setContent {
@@ -215,7 +177,7 @@ class WelcomeAndPriorityDeparturesTest {
     }
 
     @Test
-    fun `TransitBoardScreen shows priority badge and expands busy departures via toggle button`() {
+    fun `TransitBoardScreen shows all departures immediately without priority badge or toggle button`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("idelis_user_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         val prefs = PreferencesManager(context).apply {
@@ -303,14 +265,22 @@ class WelcomeAndPriorityDeparturesTest {
             }
             composeTestRule.waitForIdle()
 
-            composeTestRule.onNodeWithTag("priority_next_badge").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("toggle_all_departures_button").assertExists()
-            composeTestRule.onNodeWithText("44min", substring = true).assertDoesNotExist()
+            composeTestRule.onNodeWithTag("priority_next_badge").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("toggle_all_departures_button").assertDoesNotExist()
+            composeTestRule.onNodeWithText("2min", substring = true, ignoreCase = true).assertExists()
+            composeTestRule.onNodeWithTag("departures_list")
+                .performScrollToNode(hasText("44min", substring = true, ignoreCase = true))
+            composeTestRule.onNodeWithText("44min", substring = true, ignoreCase = true).assertExists()
 
-            composeTestRule.onNodeWithTag("toggle_all_departures_button").performClick()
-            composeTestRule.waitForIdle()
-            assertTrue(viewModel.uiState.value.showAllDepartures)
-            composeTestRule.onNodeWithText("44min", substring = true).assertExists()
+            // Vérifier également que le détail d'une ligne place toujours le terminus en bas par défaut
+            val firstDep = viewModel.uiState.value.departures.first()
+            viewModel.selectDepartureForRouteDetail(firstDep)
+            val detail = viewModel.uiState.value.selectedRouteDetail
+            assertNotNull(detail)
+            assertFalse(detail!!.isTerminusAtTop)
+            val detailFromRepo = repo.getRouteDetail(firstDep, currentStopName = "Pôle Bosquet")
+            assertFalse(detailFromRepo.isTerminusAtTop)
+            assertTrue(detailFromRepo.stops.isEmpty() || detailFromRepo.stops.last().isTerminus)
         } finally {
             viewModel.onClearedForTesting()
             cacheManager.clearAll()

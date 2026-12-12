@@ -22,7 +22,4 @@
     <string name="welcome_continue_button">Voir les prochains bus</string>
     <string name="welcome_skip_button">Continuer sans attendre</string>
     <string name="welcome_retry_button">Réessayer</string>
-    <string name="priority_next_badge">Prochain</string>
-    <string name="show_all_departures_format">Voir tous les passages (+%1$d)</string>
-    <string name="show_essential_departures">Afficher uniquement les plus importants</string>
 </resources>

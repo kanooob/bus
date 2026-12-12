@@ -3,6 +3,9 @@ package com.example
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasParent
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -55,7 +58,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class TheoreticalAndRouteArrivalsTest {
 
     @get:Rule
@@ -350,7 +353,7 @@ class TheoreticalAndRouteArrivalsTest {
             // En mode repli théorique : la bannière prévisions théoriques est affichée
             assertTrue(viewModel!!.uiState.value.isTheoreticalFallback)
             composeTestRule.onNodeWithTag("theoretical_forecast_banner").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Prévisions — Horaires théoriques").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Prévisions — Horaires théoriques", ignoreCase = true).assertIsDisplayed()
 
             // Lorsque le temps réel revient : la bannière prévisions disparaît
             returnLiveBus.set(true)
@@ -507,14 +510,17 @@ class TheoreticalAndRouteArrivalsTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("stop_arrival_time_3").assertIsDisplayed()
-        composeTestRule.onNodeWithText("10:18").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("stop_arrival_time_4").assertIsDisplayed()
-        composeTestRule.onNodeWithText("10:23").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("stop_arrival_time_5").assertIsDisplayed()
-        composeTestRule.onNodeWithText("10:30").assertIsDisplayed()
-        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_1").fetchSemanticsNodes().size)
-        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_2").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("stop_arrival_time_3", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("10:18") and hasParent(hasTestTag("stop_arrival_time_3")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_4", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("10:23", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_5", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("10:30", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_1", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("stop_arrival_time_2", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -596,8 +602,8 @@ class TheoreticalAndRouteArrivalsTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("stop_arrival_time_2").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("stop_arrival_time_3").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("stop_arrival_time_4").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_2", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_3", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("stop_arrival_time_4", useUnmergedTree = true).assertIsDisplayed()
     }
 }

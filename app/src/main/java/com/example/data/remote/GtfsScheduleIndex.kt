@@ -7,7 +7,9 @@ import com.example.data.model.GtfsTheoreticalDeparture
 import com.example.data.model.IdelisPeriod
 import com.example.data.repository.IdelisRepository
 import com.example.data.repository.StopSearchMatcher
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
+import java.io.InputStreamReader
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -451,7 +453,7 @@ object GtfsScheduleIndex {
                     while (entry != null) {
                         val name = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
                         if (name == "stop_times.txt") {
-                            val reader = zis.bufferedReader(Charsets.UTF_8)
+                            val reader = BufferedReader(InputStreamReader(zis, Charsets.UTF_8), 16 * 1024)
                             val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: break
                             val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF").lowercase(Locale.ROOT) }
                             val tripIdx = headers.indexOf("trip_id")
@@ -461,15 +463,17 @@ object GtfsScheduleIndex {
                             val seqIdx = headers.indexOf("stop_sequence")
 
                             if (tripIdx >= 0 && stopIdx >= 0) {
+                                val minRequiredSize = maxOf(tripIdx, stopIdx)
                                 var rowOrder = 0
                                 var line = reader.readLine()
                                 while (line != null) {
                                     if (line.isNotBlank()) {
-                                        val parts = parseCsvLine(line)
-                                        if (parts.size > maxOf(tripIdx, stopIdx)) {
-                                            val tripId = parts[tripIdx].trim()
-                                            val trip = tripsMap[tripId]
-                                            if (trip != null) {
+                                        val fastTripId = extractCsvFieldFast(line, tripIdx)
+                                        val trip = if (fastTripId != null) tripsMap[fastTripId] else null
+                                        if (trip != null) {
+                                            val parts = parseCsvLine(line)
+                                            if (parts.size > minRequiredSize) {
+                                                val tripId = parts[tripIdx].trim()
                                                 val stopId = parts[stopIdx].trim()
                                                 val stopMeta = stopsMap[stopId]
                                                 if (stopMeta != null) {
@@ -1140,5 +1144,22 @@ object GtfsScheduleIndex {
         }
         result.add(current.toString().trim())
         return result
+    }
+
+    private fun extractCsvFieldFast(line: String, targetIdx: Int): String? {
+        if (targetIdx < 0) return null
+        if (line.indexOf('"') >= 0) {
+            return parseCsvLine(line).getOrNull(targetIdx)?.trim()
+        }
+        var col = 0
+        var start = 0
+        while (col < targetIdx) {
+            val comma = line.indexOf(',', start)
+            if (comma < 0) return null
+            start = comma + 1
+            col++
+        }
+        val end = line.indexOf(',', start)
+        return if (end < 0) line.substring(start).trim() else line.substring(start, end).trim()
     }
 }

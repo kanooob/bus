@@ -82,11 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.res.stringResource
-import com.example.R
 import com.example.data.model.DepartureComparison
 import com.example.data.model.NotServedEntry
 import com.example.data.model.UpdateNetworkMode
@@ -95,7 +90,6 @@ import com.example.data.remote.AppUpdateState
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubUpdaterService
 import com.example.data.remote.formatReleaseNotesForDisplay
-import com.example.data.repository.IdelisRepository
 import com.example.ui.components.IdelisDepartureRow
 import com.example.ui.components.IdelisSketchTopBar
 import com.example.ui.components.SettingsModal
@@ -356,9 +350,9 @@ fun TransitBoardScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Impossible de charger les passages",
+                                text = "Impossible de charger les passages".uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = contentTextColor
                                 ),
                                 textAlign = TextAlign.Center
@@ -386,8 +380,8 @@ fun TransitBoardScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Réessayer",
-                                    fontWeight = FontWeight.Bold
+                                    text = "Réessayer".uppercase(Locale.FRANCE),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                                 )
                             }
                         }
@@ -411,9 +405,9 @@ fun TransitBoardScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Aucun passage en temps réel pour cet arrêt",
+                                text = "Aucun passage en temps réel pour cet arrêt".uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = contentTextColor
                                 ),
                                 textAlign = TextAlign.Center
@@ -427,23 +421,11 @@ fun TransitBoardScreen(
                         }
                     }
                 } else {
-                    val essentialDepartures = remember(uiState.filteredDepartures) {
-                        selectImportantDepartures(uiState.filteredDepartures)
-                    }
-                    val canCollapse = uiState.selectedLineFilter == null &&
-                        essentialDepartures.size < uiState.filteredDepartures.size
-                    val displayedDepartures = if (uiState.showAllDepartures || !canCollapse) {
-                        uiState.filteredDepartures
-                    } else {
-                        essentialDepartures
-                    }
-                    val hiddenCount = (uiState.filteredDepartures.size - displayedDepartures.size).coerceAtLeast(0)
-
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("departures_list"),
-                        contentPadding = PaddingValues(vertical = 4.dp)
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
                     ) {
                         if (uiState.isTheoreticalFallback && uiState.departures.isNotEmpty()) {
                             item(key = "theoretical_forecast_banner") {
@@ -480,55 +462,17 @@ fun TransitBoardScreen(
                         }
 
                         itemsIndexed(
-                            items = displayedDepartures,
-                            key = { _, it -> it.id }
-                        ) { index, departure ->
+                            items = uiState.filteredDepartures,
+                            key = { _, it -> it.id },
+                            contentType = { _, _ -> "departure_row" }
+                        ) { _, departure ->
                             IdelisDepartureRow(
                                 departure = departure,
                                 isDarkTheme = effectiveDarkTheme,
-                                isPriority = index == 0 && departure.isRealTime && !uiState.isTheoreticalFallback,
                                 onClick = {
                                     viewModel.selectDepartureForRouteDetail(departure)
                                 }
                             )
-                        }
-
-                        if (canCollapse) {
-                            item(key = "toggle_all_departures") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    TextButton(
-                                        onClick = { viewModel.toggleShowAllDepartures() },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("toggle_all_departures_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (uiState.showAllDepartures) {
-                                                Icons.Default.ExpandLess
-                                            } else {
-                                                Icons.Default.ExpandMore
-                                            },
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (uiState.showAllDepartures) {
-                                                stringResource(R.string.show_essential_departures)
-                                            } else {
-                                                stringResource(R.string.show_all_departures_format, hiddenCount)
-                                            },
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -687,30 +631,6 @@ fun TransitBoardScreen(
     }
 }
 
-internal fun selectImportantDepartures(
-    departures: List<DepartureComparison>,
-    minVisibleCount: Int = 6
-): List<DepartureComparison> {
-    if (departures.size <= minVisibleCount) return departures
-    val seenLineDirections = HashSet<String>()
-    val selectedIds = HashSet<String>()
-
-    for (dep in departures) {
-        val key = "${dep.lineRef.trim().uppercase(Locale.ROOT)}::${IdelisRepository.normalizeDirection(dep.destinationName)}"
-        if (seenLineDirections.add(key)) {
-            selectedIds.add(dep.id)
-        }
-    }
-
-    if (selectedIds.size < minVisibleCount) {
-        for (dep in departures) {
-            if (selectedIds.size >= minVisibleCount) break
-            selectedIds.add(dep.id)
-        }
-    }
-
-    return departures.filter { selectedIds.contains(it.id) }
-}
 
 @Composable
 private fun DeparturesErrorBanner(
@@ -745,9 +665,9 @@ private fun DeparturesErrorBanner(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Actualisation impossible — horaires précédents conservés",
+                    text = "Actualisation impossible — horaires précédents conservés".uppercase(Locale.FRANCE),
                     color = contentColor,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
@@ -786,9 +706,11 @@ private fun DeparturesErrorBanner(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Réessayer",
-                    color = contentColor,
-                    fontWeight = FontWeight.Bold
+                    text = "Réessayer".uppercase(Locale.FRANCE),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        color = contentColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
             }
         }
@@ -828,9 +750,9 @@ private fun TheoreticalForecastBanner(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Prévisions — Horaires théoriques",
+                text = "Prévisions — Horaires théoriques".uppercase(Locale.FRANCE),
                 color = titleColor,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -842,8 +764,7 @@ private fun TheoreticalForecastBanner(
                 "Aucun bus en temps réel disponible actuellement. Les horaires affichés sont des prévisions théoriques."
             },
             color = bodyColor,
-            style = MaterialTheme.typography.bodySmall,
-            lineHeight = 16.sp
+            style = MaterialTheme.typography.bodySmall
         )
         if (!errorMessage.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -862,9 +783,11 @@ private fun TheoreticalForecastBanner(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Réessayer",
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold
+                    text = "Réessayer".uppercase(Locale.FRANCE),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        color = accentColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
             }
         }
@@ -907,10 +830,11 @@ private fun StopNotServedCard(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Arrêt non desservi",
-                color = titleColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+                text = "Arrêt non desservi".uppercase(Locale.FRANCE),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    color = titleColor,
+                    fontWeight = FontWeight.SemiBold
+                )
             )
         }
 
@@ -948,7 +872,7 @@ private fun StopNotServedCard(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = entry.direction,
+                                    text = com.example.ui.components.IdelisDisplayFormatter.formatDestinationFull(entry.direction),
                                     color = bodyColor,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
@@ -1074,10 +998,11 @@ private fun AppUpdateBanner(
                             else -> ""
                         }
                         Text(
-                            text = headerText,
-                            color = textColor,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp
+                            text = headerText.uppercase(Locale.FRANCE),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = textColor,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         )
                     }
 
@@ -1117,10 +1042,11 @@ private fun AppUpdateBanner(
                             ) {
                                 if (showReleaseName) {
                                     Text(
-                                        text = release.releaseName,
-                                        color = textColor,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
+                                        text = release.releaseName.uppercase(Locale.FRANCE),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            color = textColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     )
                                     if (formattedNotes.isNotBlank()) {
                                         Spacer(modifier = Modifier.height(3.dp))
@@ -1129,9 +1055,9 @@ private fun AppUpdateBanner(
                                 if (formattedNotes.isNotBlank()) {
                                     Text(
                                         text = formattedNotes,
-                                        color = textColor.copy(alpha = 0.88f),
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = textColor.copy(alpha = 0.88f)
+                                        )
                                     )
                                 }
                             }
@@ -1152,8 +1078,9 @@ private fun AppUpdateBanner(
                         }
                         Text(
                             text = subtitleText,
-                            color = textColor.copy(alpha = 0.78f),
-                            fontSize = 11.5.sp
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = textColor.copy(alpha = 0.78f)
+                            )
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         if (hasApk) {
@@ -1169,10 +1096,11 @@ private fun AppUpdateBanner(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isWifiConnected) "Télécharger maintenant" else "Télécharger sans Wi-Fi",
-                                    color = accent,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    text = (if (isWifiConnected) "Télécharger maintenant" else "Télécharger sans Wi-Fi").uppercase(Locale.FRANCE),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
                             }
                         } else {
@@ -1194,10 +1122,11 @@ private fun AppUpdateBanner(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Ouvrir sur GitHub",
-                                    color = accent,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    text = "Ouvrir sur GitHub".uppercase(Locale.FRANCE),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
                             }
                         }
@@ -1231,13 +1160,12 @@ private fun AppUpdateBanner(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (canInstallUnknownApps) {
+                                text = (if (canInstallUnknownApps) {
                                     "Installer la mise à jour"
                                 } else {
                                     "Autoriser et installer la mise à jour"
-                                },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                }).uppercase(Locale.FRANCE),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
@@ -1245,8 +1173,9 @@ private fun AppUpdateBanner(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = updateState.message,
-                            color = textColor.copy(alpha = 0.85f),
-                            fontSize = 11.5.sp
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = textColor.copy(alpha = 0.85f)
+                            )
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
@@ -1268,10 +1197,11 @@ private fun AppUpdateBanner(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Réessayer",
-                                color = accent,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                text = "Réessayer".uppercase(Locale.FRANCE),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             )
                         }
                     }

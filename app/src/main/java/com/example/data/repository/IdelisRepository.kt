@@ -382,7 +382,7 @@ class IdelisRepository(
         departure: DepartureComparison,
         currentStopName: String,
         chosenDirection: String? = null,
-        isTerminusAtTop: Boolean = true,
+        isTerminusAtTop: Boolean = false,
         isLoadingStops: Boolean = false
     ): com.example.data.model.RouteLineDetail {
         return routeStopsRepository.getRouteDetail(
@@ -586,17 +586,24 @@ class IdelisRepository(
         private val diskHydrateMetaMutex = Mutex()
         private val diskHydrateHeavyMutex = Mutex()
 
+        const val COXI_OFFICIAL_ICON_URL =
+            "https://data.idelis.fr/api/explore/v2.1/catalog/datasets/liste-des-icones-des-lignes/files/d674800139c0f31475e198c21d359975"
+
         fun resolveLineIconUrl(
             lineRef: String,
             iconsMap: Map<String, String> = globalLineIconsMap
         ): String? {
-            if (iconsMap.isEmpty() || lineRef.isBlank()) return null
+            if (lineRef.isBlank()) return null
             val upper = lineRef.trim().uppercase(Locale.ROOT)
             val clean = upper
                 .removePrefix("LIGNE ")
                 .removePrefix("CHRONOBUS ")
                 .removePrefix("TEMPORIS ")
                 .trim()
+            if (clean == "COXI" || clean == "COXITIS" || clean == "NAVETTE" || clean == "NCV") {
+                return COXI_OFFICIAL_ICON_URL
+            }
+            if (iconsMap.isEmpty()) return null
             val candidates = buildList {
                 add(upper)
                 if (clean.isNotBlank()) add(clean)
@@ -2231,9 +2238,28 @@ class IdelisRepository(
         }
 
         return liveDepartures.mapIndexed { index, dep ->
-            val waitMins = dep.waitMinutes?.toLong() ?: 0L
-            val expectedCal = (nowCal.clone() as Calendar).apply {
-                add(Calendar.MINUTE, waitMins.toInt())
+            val explicitClockMatch = Regex("""(\d{1,2})\s*[:hH]\s*(\d{2})""").find(dep.timeText.trim())
+            val expectedCal: Calendar
+            val waitMins: Long
+            if (explicitClockMatch != null) {
+                val rawHour = explicitClockMatch.groupValues[1].toIntOrNull() ?: nowCal.get(Calendar.HOUR_OF_DAY)
+                val minute = (explicitClockMatch.groupValues[2].toIntOrNull() ?: nowCal.get(Calendar.MINUTE)).coerceIn(0, 59)
+                expectedCal = (nowCal.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, rawHour % 24)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                    if (rawHour >= 24 || (before(nowCal) && get(Calendar.HOUR_OF_DAY) < 4 && nowCal.get(Calendar.HOUR_OF_DAY) >= 20)) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                }
+                val diffMs = expectedCal.timeInMillis - nowCal.timeInMillis
+                waitMins = if (diffMs > 0L) ((diffMs + 30_000L) / 60_000L) else 0L
+            } else {
+                waitMins = (dep.waitMinutes?.toLong() ?: 0L).coerceAtLeast(0L)
+                expectedCal = (nowCal.clone() as Calendar).apply {
+                    add(Calendar.MINUTE, waitMins.toInt())
+                }
             }
             val expectedHour = expectedCal.get(Calendar.HOUR_OF_DAY)
             val expectedMinute = expectedCal.get(Calendar.MINUTE)

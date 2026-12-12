@@ -34,7 +34,7 @@ data class RouteLineDetail(
     val startName: String,
     val totalStopsCount: Int,
     val stops: List<RouteStopItem>, // Liste ordonnée selon isTerminusAtTop
-    val isTerminusAtTop: Boolean = true, // Par défaut : Terminus en haut et Début en bas
+    val isTerminusAtTop: Boolean = false, // Par défaut : Début en haut et Terminus en bas
     val quaiLabel: String? = null,
     val waitMinutes: Long? = null,
     val aimedTimeFormatted: String? = null,

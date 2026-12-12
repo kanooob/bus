@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,12 +52,19 @@ fun IdelisSketchTopBar(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val hasUnreadAlerts = trafficAlertCount > 0
+    val formattedStopName = remember(stopName) {
+        IdelisDisplayFormatter.formatLocationName(stopName)
+    }
+    val actionContainerColor = colorScheme.surfaceVariant.copy(
+        alpha = if (isDarkTheme) 0.35f else 0.48f
+    )
+    val actionShape = RoundedCornerShape(14.dp)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Sélecteur d'arrêt (>= 48dp de cible tactile)
@@ -66,14 +75,17 @@ fun IdelisSketchTopBar(
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onStopClick)
-                .padding(horizontal = 6.dp, vertical = 8.dp)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
                 .testTag("stop_header_button")
         ) {
             Text(
-                text = stopName,
-                color = colorScheme.onSurface,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Black,
+                text = formattedStopName,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
@@ -87,29 +99,33 @@ fun IdelisSketchTopBar(
             )
         }
 
-        // Info trafic (>= 48dp de cible tactile)
+        // Info trafic (>= 48dp de cible tactile, marges internes confortables autour de l'icône et du texte)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .defaultMinSize(minWidth = 68.dp, minHeight = 56.dp)
+                .clip(actionShape)
+                .background(actionContainerColor)
                 .clickable(onClick = onTrafficInfoClick)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 11.dp)
                 .testTag("traffic_info_button")
         ) {
-            Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                contentAlignment = Alignment.TopEnd,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Default.WarningAmber,
                     contentDescription = "Info trafic",
                     tint = colorScheme.onSurface,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 if (hasUnreadAlerts) {
                     Badge(
                         containerColor = colorScheme.primary,
                         contentColor = colorScheme.onPrimary,
-                        modifier = Modifier.offset(x = 8.dp, y = (-4).dp)
+                        modifier = Modifier.offset(x = 6.dp, y = (-4).dp)
                     ) {
                         Text(
                             text = if (trafficAlertCount > 9) "9+" else trafficAlertCount.toString(),
@@ -119,40 +135,47 @@ fun IdelisSketchTopBar(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Info",
-                color = colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 14.sp
+                ),
+                maxLines = 1,
+                softWrap = false
             )
         }
 
-        // Paramètres (>= 48dp de cible tactile)
+        // Paramètres (>= 48dp de cible tactile, contour espacé du libellé)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .defaultMinSize(minWidth = 78.dp, minHeight = 56.dp)
+                .clip(actionShape)
+                .background(actionContainerColor)
                 .clickable(onClick = onSettingsClick)
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 11.dp)
                 .testTag("settings_button")
         ) {
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "Paramètres",
                 tint = colorScheme.onSurface,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Paramètres",
-                color = colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 14.sp
+                ),
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

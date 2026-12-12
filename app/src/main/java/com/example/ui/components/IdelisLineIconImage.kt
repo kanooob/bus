@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -100,7 +101,7 @@ object IdelisLineIconCache {
     private val diskWriteLocks = ConcurrentHashMap<String, Any>()
 
     private val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preloadSemaphore = Semaphore(3)
+    private val preloadSemaphore = Semaphore(2)
 
     fun setHttpClientForTesting(client: OkHttpClient?) {
         customHttpClient = client
@@ -274,11 +275,14 @@ object IdelisLineIconCache {
                     if (loaded == null) {
                         prefetchedUrls.remove(url)
                     }
+                    yield()
                 }
             }
         }
     }
 }
+
+private val IconSquircleShape = RoundedCornerShape(percent = 30)
 
 /**
  * Affiche l'icône officielle d'une ligne Idelis avec des angles uniformément arrondis à 30%
@@ -295,8 +299,19 @@ fun IdelisLineIconBadge(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val shape = remember { RoundedCornerShape(percent = 30) }
-    val cleanUrl = iconUrl?.trim()?.takeIf { it.isNotBlank() }
+    val resolvedIconUrl = remember(lineRef, iconUrl) {
+        val isCoxi = lineRef.equals("COXI", ignoreCase = true) ||
+            lineRef.equals("COXITIS", ignoreCase = true) ||
+            lineRef.equals("NAVETTE", ignoreCase = true) ||
+            lineRef.equals("NCV", ignoreCase = true)
+        if (isCoxi) {
+            com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
+        } else {
+            iconUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: com.example.data.repository.IdelisRepository.resolveLineIconUrl(lineRef)
+        }
+    }
+    val cleanUrl = resolvedIconUrl
     var iconBitmap by remember(cleanUrl) {
         mutableStateOf(IdelisLineIconCache.getCachedIconSync(cleanUrl))
     }
@@ -310,7 +325,7 @@ fun IdelisLineIconBadge(
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
+            .clip(IconSquircleShape)
             .background(if (iconBitmap != null) Color.Transparent else routeColor),
         contentAlignment = Alignment.Center
     ) {
@@ -319,9 +334,7 @@ fun IdelisLineIconBadge(
             Image(
                 bitmap = bmp,
                 contentDescription = contentDescription,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(shape),
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
         } else {
@@ -348,7 +361,6 @@ fun IdelisLinePictoImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val shape = remember { RoundedCornerShape(percent = 30) }
     val cleanUrl = iconUrl?.trim()?.takeIf { it.isNotBlank() }
     var iconBitmap by remember(cleanUrl) {
         mutableStateOf(IdelisLineIconCache.getCachedIconSync(cleanUrl))
@@ -367,14 +379,14 @@ fun IdelisLinePictoImage(
             contentDescription = contentDescription,
             modifier = modifier
                 .size(size)
-                .clip(shape),
+                .clip(IconSquircleShape),
             contentScale = ContentScale.Crop
         )
     } else {
         Box(
             modifier = modifier
                 .size(size)
-                .clip(shape)
+                .clip(IconSquircleShape)
                 .background(Color.Gray.copy(alpha = 0.2f))
         )
     }

@@ -8,7 +8,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.data.local.IdelisDatabase
 import com.example.data.local.PreferencesManager
 import com.example.data.model.PrimaryColorMode
@@ -38,14 +41,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         handleIntentExtras(intent)
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val themeConfigFlow = remember(viewModel) {
+                viewModel.uiState
+                    .map { it.themeMode to it.primaryColorMode }
+                    .distinctUntilChanged()
+            }
+            val initialConfig = remember(viewModel) {
+                val s = viewModel.uiState.value
+                s.themeMode to s.primaryColorMode
+            }
+            val themeConfig by themeConfigFlow.collectAsStateWithLifecycle(initialValue = initialConfig)
             val systemDark = isSystemInDarkTheme()
-            val effectiveDarkTheme = when (uiState.themeMode) {
+            val effectiveDarkTheme = when (themeConfig.first) {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
                 ThemeMode.SYSTEM -> systemDark
             }
-            val useDynamicColor = uiState.primaryColorMode == PrimaryColorMode.DYNAMIC
+            val useDynamicColor = themeConfig.second == PrimaryColorMode.DYNAMIC
 
             MyApplicationTheme(
                 darkTheme = effectiveDarkTheme,

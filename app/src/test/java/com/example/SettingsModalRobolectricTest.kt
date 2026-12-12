@@ -251,10 +251,10 @@ class SettingsModalRobolectricTest {
             .performScrollToNode(hasTestTag("setting_about_row"))
         composeTestRule.onNodeWithTag("setting_about_row").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Mon Fébus").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mon Fébus", ignoreCase = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_about_current_version_card").assertIsDisplayed()
         composeTestRule.onNodeWithText("Stabilité améliorée", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Fermer").performClick()
+        composeTestRule.onNodeWithText("Fermer", ignoreCase = true).performClick()
         composeTestRule.waitForIdle()
 
         // Retour au menu principal puis ouverture de Avancé -> affiche la provenance Idelis et les mentions
@@ -317,8 +317,8 @@ class SettingsModalRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("2").assertDoesNotExist()
 
-        composeTestRule.onNodeWithText("Voir le plan").assertExists()
-        composeTestRule.onNodeWithText("Période Orange").assertExists()
+        composeTestRule.onNodeWithText("Voir le plan", ignoreCase = true).assertExists()
+        composeTestRule.onNodeWithText("Période Orange", ignoreCase = true).assertExists()
         composeTestRule.onNodeWithText("Lundi au vendredi (scolaire)", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("1 alerte").assertDoesNotExist()
         composeTestRule.onNodeWithText("En cours • idelis.fr").assertDoesNotExist()

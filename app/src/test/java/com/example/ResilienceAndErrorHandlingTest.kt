@@ -495,7 +495,7 @@ class ResilienceAndErrorHandlingTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("traffic_error_banner").assertExists()
-        composeTestRule.onNodeWithText("Travaux Avenue Jean Mermoz").assertExists()
+        composeTestRule.onNodeWithText("Travaux Avenue Jean Mermoz", ignoreCase = true).assertExists()
         composeTestRule.onNodeWithTag("retry_traffic_button").performClick()
         assertTrue(retried)
     }
@@ -608,7 +608,7 @@ class ResilienceAndErrorHandlingTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Temporis T1").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Temporis T1", ignoreCase = true).assertIsDisplayed()
 
         // 1. Le bouton Recherche déplie le champ et filtre les arrêts
         composeTestRule.onNodeWithTag("toggle_search_stop_button").performClick()

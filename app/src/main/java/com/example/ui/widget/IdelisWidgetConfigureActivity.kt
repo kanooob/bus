@@ -615,9 +615,8 @@ fun WidgetConfigureScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Menu du widget",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = "Menu du widget".uppercase(Locale.FRANCE),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
                             text = "$headerStopSummary • ${widgetConfig.themeStyle.shortLabel} • ${widgetConfig.colorMode.shortLabel}",
@@ -1665,9 +1664,8 @@ private fun WidgetSettingsGroup(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    text = title.uppercase(Locale.FRANCE),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
