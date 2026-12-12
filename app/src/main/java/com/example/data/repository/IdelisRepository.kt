@@ -41,6 +41,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -94,6 +95,15 @@ class IdelisRepository(
     private val cacheManager: OpenDataCacheManager? by lazy {
         appContext?.let { OpenDataCacheManager(it) }
     }
+
+    init {
+        if (appContext != null) {
+            GtfsScheduleIndex.registerZipBytesProvider {
+                cacheManager?.loadGtfsZipBytes()?.value
+            }
+        }
+    }
+
     private val repoIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val departuresMutex = Mutex()
     private val inFlightDepartures = ConcurrentHashMap<String, Deferred<DeparturesResult>>()
@@ -685,6 +695,7 @@ class IdelisRepository(
             if (GtfsScheduleIndex.current == null) {
                 cm.loadGtfsZipBytes()?.let { entry ->
                     val snapshot = GtfsScheduleIndex.updateFromZipBytes(entry.value)
+                    GtfsScheduleIndex.clearCachedZipBytes()
                     if (snapshot != null) {
                         if (globalWebPeriod == null) {
                             globalCurrentPeriod = snapshot.activePeriod
@@ -703,6 +714,31 @@ class IdelisRepository(
         hydrateMetadataFromDiskIfNeeded()
         hydrateScheduleAndStopsFromDiskIfNeeded()
     }
+
+    suspend fun loadCachedDeparturesSnapshot(stopId: String, stop: GtfsStop? = null): DeparturesResult? =
+        withContext(Dispatchers.IO) {
+            val cm = cacheManager ?: return@withContext null
+            val snap = cm.loadDeparturesSnapshot(stopId) ?: return@withContext null
+            val enriched = reenrichDeparturesWithCurrentCaches(snap.departures, stop)
+            DeparturesResult(
+                departures = enriched,
+                isOfflineFallback = false,
+                isSimulation = false,
+                statusMessage = "Derniers passages connus",
+                isStopNotServed = snap.isStopNotServed,
+                notServedMessage = snap.notServedMessage,
+                isTheoreticalFallback = snap.isTheoreticalFallback
+            )
+        }
+
+    suspend fun syncLineIconsForSetup(forceRefresh: Boolean = false): Throwable? =
+        ensureLineIconsLoadedStatus(forceRefresh)
+
+    suspend fun syncOfficialRoutesForSetup(forceRefresh: Boolean = false): Throwable? =
+        ensureOfficialRoutesLoadedStatus(forceRefresh)
+
+    suspend fun syncStopsCacheForSetup(forceRefresh: Boolean = false): Throwable? =
+        ensureStopsCacheLoadedStatus(forceRefresh)
 
     suspend fun ensureLineIconsLoaded(forceRefresh: Boolean = false) {
         ensureLineIconsLoadedStatus(forceRefresh)
@@ -1022,6 +1058,9 @@ class IdelisRepository(
                 GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
                     cacheManager?.saveGtfsZipBytes(bytes, now)
                 }
+                if (cacheManager != null) {
+                    GtfsScheduleIndex.clearCachedZipBytes()
+                }
             }
             report
         }
@@ -1081,6 +1120,9 @@ class IdelisRepository(
                                     globalGtfsUpdatedAtMs = now
                                     GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
                                         cacheManager?.saveGtfsZipBytes(bytes, now)
+                                    }
+                                    if (cacheManager != null) {
+                                        GtfsScheduleIndex.clearCachedZipBytes()
                                     }
                                     Log.d(TAG, "Période Idelis active : ${getCurrentPeriod().label} - ${works.size} travaux détectés")
                                     null
@@ -1364,6 +1406,17 @@ class IdelisRepository(
                             (result.departures.isNotEmpty() || result.isStopNotServed)
                         ) {
                             recentDeparturesCache[requestKey] = System.currentTimeMillis() to result
+                            cacheManager?.let { cm ->
+                                repoIoScope.launch {
+                                    cm.saveDeparturesSnapshot(
+                                        stopId = stopId,
+                                        departures = result.departures,
+                                        isStopNotServed = result.isStopNotServed,
+                                        notServedMessage = result.notServedMessage,
+                                        isTheoreticalFallback = result.isTheoreticalFallback
+                                    )
+                                }
+                            }
                         }
                         result
                     } catch (e: Exception) {
@@ -1412,11 +1465,6 @@ class IdelisRepository(
             async { hydrateMetadataFromDiskIfNeeded() }
         } else null
 
-        val needHeavyHydrate = GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty()
-        val heavyHydrateDeferred = if (needHeavyHydrate) {
-            repoIoScope.async { hydrateScheduleAndStopsFromDiskIfNeeded() }
-        } else null
-
         val iconsDeferred = if (globalLineIconsMap.isEmpty()) {
             async {
                 metaHydrateDeferred?.await()
@@ -1432,15 +1480,16 @@ class IdelisRepository(
         // Si le dictionnaire d'icônes officielles n'était pas encore en RAM, laisser une courte fenêtre
         // parallèle sans jamais retarder longtemps l'affichage des prochains passages
         if (globalLineIconsMap.isEmpty() && iconsDeferred != null) {
-            withTimeoutOrNull(450L) {
+            withTimeoutOrNull(350L) {
                 iconsDeferred.await()
             }
         }
-        if (GtfsScheduleIndex.current == null && heavyHydrateDeferred != null) {
-            withTimeoutOrNull(60L) {
-                heavyHydrateDeferred.await()
-            }
-        }
+
+        // Ne déclencher l'hydratation lourde (décompression GTFS) qu'après réception du flux web
+        // ou en repli théorique afin de ne pas concurrencer le premier affichage.
+        val heavyHydrateDeferred: Deferred<Unit>? = if (GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty()) {
+            repoIoScope.async { hydrateScheduleAndStopsFromDiskIfNeeded() }
+        } else null
 
         val (theoreticalDepartures, theoFromRealGtfs) = buildTheoreticalDeparturesWithSource(stop, stopId)
 

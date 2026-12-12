@@ -249,4 +249,62 @@ class RouteStopsMatchingUnitTest {
         assertTrue(upcoming.isNotEmpty())
         assertTrue(upcoming.all { it.arrivalTimeFormatted?.startsWith("~") == true })
     }
+
+    @Test
+    fun `clearCachedZipBytes frees heap while zip provider rehydrates on day rollover`() {
+        val day1Cal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.MARCH)
+            set(Calendar.DAY_OF_MONTH, 10)
+            set(Calendar.HOUR_OF_DAY, 8)
+            set(Calendar.MINUTE, 0)
+        }
+        val day2Cal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.MARCH)
+            set(Calendar.DAY_OF_MONTH, 11)
+            set(Calendar.HOUR_OF_DAY, 8)
+            set(Calendar.MINUTE, 0)
+        }
+
+        val zipBytes = buildGtfsZipBytes(
+            mapOf(
+                "routes.txt" to "route_id,route_short_name,route_long_name,route_color,route_text_color\nR_F,F,Fébus,F18700,121212",
+                "stops.txt" to "stop_id,stop_name\nS1,Saragosse",
+                "calendar.txt" to "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nSRV_SEM,1,1,1,1,1,0,0,20260101,20261231",
+                "trips.txt" to "route_id,service_id,trip_id,trip_headsign,direction_id\nR_F,SRV_SEM,T1,Gare de Pau,0",
+                "stop_times.txt" to "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:15:00,08:15:00,S1,1"
+            )
+        )
+
+        var providerCalls = 0
+        GtfsScheduleIndex.registerZipBytesProvider {
+            providerCalls++
+            zipBytes
+        }
+        val snap = GtfsScheduleIndex.updateFromZipBytes(zipBytes, day1Cal)
+        assertNotNull(snap)
+        // Quand canonicalLower == normalizedKey ("saragosse"), aucune liste dupliquée n'est allouée dans departuresByNormalizedStop
+        assertFalse(snap!!.departuresByNormalizedStop.containsKey("saragosse"))
+
+        GtfsScheduleIndex.clearCachedZipBytes()
+        assertNull(GtfsScheduleIndex.getCachedZipBytes())
+
+        // Jour 1 : lecture sans réhydratation
+        val day1Deps = GtfsScheduleIndex.getDeparturesForStop("Saragosse", targetCal = day1Cal)
+        assertEquals(1, day1Deps.size)
+        assertEquals(0, providerCalls)
+
+        // Jour 2 : bascule minuit -> réhydratation automatique sans conserver le ZIP en RAM ensuite
+        val day2Deps = GtfsScheduleIndex.getDeparturesForStop("Saragosse", targetCal = day2Cal)
+        assertEquals(1, day2Deps.size)
+        assertEquals(1, providerCalls)
+        assertNull(GtfsScheduleIndex.getCachedZipBytes())
+
+        // Vérification du parseur rapide d'horaires
+        assertEquals(495, GtfsScheduleIndex.parseTimeToMinutesOfDay(" 08:15:30 "))
+        assertEquals(1510, GtfsScheduleIndex.parseTimeToMinutesOfDay("25:10:00"))
+        assertNull(GtfsScheduleIndex.parseTimeToMinutesOfDay("invalid"))
+        assertNull(GtfsScheduleIndex.parseTimeToMinutesOfDay(""))
+    }
 }

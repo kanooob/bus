@@ -24,19 +24,37 @@ class OpenDataCacheManager(context: Context) {
         }
     }
 
-    private val cacheDir = File(context.applicationContext.cacheDir, "idelis_opendata_cache").apply {
+    data class CachedDeparturesSnapshot(
+        val stopId: String,
+        val departures: List<com.example.data.model.DepartureComparison>,
+        val isStopNotServed: Boolean,
+        val notServedMessage: String?,
+        val isTheoreticalFallback: Boolean,
+        val savedAtMs: Long
+    )
+
+    private val persistentDir = File(context.applicationContext.filesDir, "idelis_opendata_cache").apply {
         if (!exists()) mkdirs()
     }
+    private val legacyCacheDir = File(context.applicationContext.cacheDir, "idelis_opendata_cache")
 
-    private val iconsFile = File(cacheDir, "line_icons_cache.json")
-    private val routesFile = File(cacheDir, "official_routes_cache.json")
-    private val stopsFile = File(cacheDir, "stops_by_line_cache.json")
-    private val gtfsZipFile = File(cacheDir, "gtfs_latest.zip")
-    private val gtfsMetaFile = File(cacheDir, "gtfs_latest_meta.json")
+    private val iconsFile = File(persistentDir, "line_icons_cache.json")
+    private val routesFile = File(persistentDir, "official_routes_cache.json")
+    private val stopsFile = File(persistentDir, "stops_by_line_cache.json")
+    private val gtfsZipFile = File(persistentDir, "gtfs_latest.zip")
+    private val gtfsMetaFile = File(persistentDir, "gtfs_latest_meta.json")
+    private val lastDeparturesFile = File(persistentDir, "last_departures_cache.json")
+
+    private fun resolveReadableFile(primary: File): File? {
+        if (primary.exists() && primary.length() > 0L) return primary
+        val legacy = File(legacyCacheDir, primary.name)
+        return if (legacy.exists() && legacy.length() > 0L) legacy else null
+    }
 
     companion object {
         private const val TAG = "OpenDataCacheManager"
         const val DEFAULT_METADATA_TTL_MS = 24L * 60L * 60L * 1000L // 24 heures
+        const val DEFAULT_DEPARTURES_CACHE_TTL_MS = 15L * 60L * 1000L // 15 minutes
     }
 
     private fun JSONObject.optNullableString(key: String): String? {
@@ -48,8 +66,8 @@ class OpenDataCacheManager(context: Context) {
     private fun writeTextAtomically(target: File, content: String) {
         synchronized(this) {
             try {
-                if (!cacheDir.exists()) cacheDir.mkdirs()
-                val tmp = File(cacheDir, "${target.name}.tmp")
+                if (!persistentDir.exists()) persistentDir.mkdirs()
+                val tmp = File(persistentDir, "${target.name}.tmp")
                 tmp.writeText(content, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     target.writeText(content, Charsets.UTF_8)
@@ -63,8 +81,8 @@ class OpenDataCacheManager(context: Context) {
 
     fun loadLineIcons(): CachedEntry<Map<String, String>>? {
         return try {
-            if (!iconsFile.exists()) return null
-            val root = JSONObject(iconsFile.readText(Charsets.UTF_8))
+            val file = resolveReadableFile(iconsFile) ?: return null
+            val root = JSONObject(file.readText(Charsets.UTF_8))
             val ts = root.optLong("timestamp", 0L)
             val iconsObj = root.optJSONObject("icons") ?: return null
             val map = HashMap<String, String>(iconsObj.length())
@@ -98,8 +116,8 @@ class OpenDataCacheManager(context: Context) {
 
     fun loadOfficialRoutes(): CachedEntry<List<OfficialRouteGtfs>>? {
         return try {
-            if (!routesFile.exists()) return null
-            val root = JSONObject(routesFile.readText(Charsets.UTF_8))
+            val file = resolveReadableFile(routesFile) ?: return null
+            val root = JSONObject(file.readText(Charsets.UTF_8))
             val ts = root.optLong("timestamp", 0L)
             val arr = root.optJSONArray("routes") ?: return null
             val list = ArrayList<OfficialRouteGtfs>(arr.length())
@@ -152,8 +170,8 @@ class OpenDataCacheManager(context: Context) {
 
     fun loadStopsByLine(): CachedEntry<List<StopServing>>? {
         return try {
-            if (!stopsFile.exists()) return null
-            val root = JSONObject(stopsFile.readText(Charsets.UTF_8))
+            val file = resolveReadableFile(stopsFile) ?: return null
+            val root = JSONObject(file.readText(Charsets.UTF_8))
             val ts = root.optLong("timestamp", 0L)
             val arr = root.optJSONArray("stops") ?: return null
             val list = ArrayList<StopServing>(arr.length())
@@ -211,13 +229,14 @@ class OpenDataCacheManager(context: Context) {
 
     fun loadGtfsZipBytes(): CachedEntry<ByteArray>? {
         return try {
-            if (!gtfsZipFile.exists() || gtfsZipFile.length() <= 0L) return null
-            val bytes = gtfsZipFile.readBytes()
+            val file = resolveReadableFile(gtfsZipFile) ?: return null
+            val bytes = file.readBytes()
             if (bytes.isEmpty()) return null
-            val ts = if (gtfsMetaFile.exists()) {
-                JSONObject(gtfsMetaFile.readText(Charsets.UTF_8)).optLong("timestamp", gtfsZipFile.lastModified())
+            val metaFile = resolveReadableFile(gtfsMetaFile)
+            val ts = if (metaFile != null) {
+                JSONObject(metaFile.readText(Charsets.UTF_8)).optLong("timestamp", file.lastModified())
             } else {
-                gtfsZipFile.lastModified()
+                file.lastModified()
             }
             CachedEntry(bytes, ts)
         } catch (e: Exception) {
@@ -230,8 +249,8 @@ class OpenDataCacheManager(context: Context) {
         if (bytes.isEmpty()) return
         synchronized(this) {
             try {
-                if (!cacheDir.exists()) cacheDir.mkdirs()
-                val tmp = File(cacheDir, "${gtfsZipFile.name}.tmp")
+                if (!persistentDir.exists()) persistentDir.mkdirs()
+                val tmp = File(persistentDir, "${gtfsZipFile.name}.tmp")
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(gtfsZipFile)) {
                     gtfsZipFile.writeBytes(bytes)
@@ -245,12 +264,132 @@ class OpenDataCacheManager(context: Context) {
         }
     }
 
+    fun saveDeparturesSnapshot(
+        stopId: String,
+        departures: List<com.example.data.model.DepartureComparison>,
+        isStopNotServed: Boolean,
+        notServedMessage: String?,
+        isTheoreticalFallback: Boolean,
+        savedAtMs: Long = System.currentTimeMillis()
+    ) {
+        if (stopId.isBlank()) return
+        val arr = JSONArray()
+        for (dep in departures.take(25)) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", dep.id)
+                    put("lineRef", dep.lineRef)
+                    put("lineName", dep.lineName)
+                    put("destinationName", dep.destinationName)
+                    put("routeColorHex", dep.routeColorHex)
+                    put("routeTextColorHex", dep.routeTextColorHex)
+                    put("aimed", dep.aimedDepartureTimeFormatted)
+                    put("expected", dep.expectedDepartureTimeFormatted ?: JSONObject.NULL)
+                    put("delayMinutes", dep.delayMinutes)
+                    put("status", dep.status.name)
+                    put("isRealTime", dep.isRealTime)
+                    put("minutesUntilDeparture", dep.minutesUntilDeparture)
+                    put("comparisonLabel", dep.comparisonLabel)
+                    put("iconUrl", dep.iconUrl ?: JSONObject.NULL)
+                    put("isDelayIndeterminate", dep.isDelayIndeterminate)
+                    if (dep.rawDelayMinutes != null) put("rawDelayMinutes", dep.rawDelayMinutes) else put("rawDelayMinutes", JSONObject.NULL)
+                    put("hasRealGtfsMatch", dep.hasRealGtfsMatch)
+                }
+            )
+        }
+        val root = JSONObject().apply {
+            put("stopId", stopId)
+            put("savedAtMs", savedAtMs)
+            put("isStopNotServed", isStopNotServed)
+            put("notServedMessage", notServedMessage ?: JSONObject.NULL)
+            put("isTheoreticalFallback", isTheoreticalFallback)
+            put("departures", arr)
+        }
+        writeTextAtomically(lastDeparturesFile, root.toString())
+    }
+
+    fun loadDeparturesSnapshot(
+        stopId: String,
+        maxAgeMs: Long = DEFAULT_DEPARTURES_CACHE_TTL_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): CachedDeparturesSnapshot? {
+        if (stopId.isBlank()) return null
+        return try {
+            val file = resolveReadableFile(lastDeparturesFile) ?: return null
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val savedStopId = root.optString("stopId", "").trim()
+            if (savedStopId != stopId) return null
+            val savedAtMs = root.optLong("savedAtMs", 0L)
+            if (savedAtMs <= 0L || (nowMs - savedAtMs) !in 0L..maxAgeMs) return null
+
+            val elapsedMinutes = ((nowMs - savedAtMs) / 60_000L).coerceAtLeast(0L)
+            val arr = root.optJSONArray("departures") ?: JSONArray()
+            val list = ArrayList<com.example.data.model.DepartureComparison>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val origMins = obj.optLong("minutesUntilDeparture", -1L)
+                if (origMins < 0L) continue
+                val adjustedMins = origMins - elapsedMinutes
+                if (adjustedMins < -1L) continue
+                val statusName = obj.optString("status", com.example.data.model.DepartureStatus.ON_TIME.name)
+                val status = enumValues<com.example.data.model.DepartureStatus>()
+                    .firstOrNull { it.name == statusName }
+                    ?: com.example.data.model.DepartureStatus.ON_TIME
+                list.add(
+                    com.example.data.model.DepartureComparison(
+                        id = obj.optString("id", "cached_$i"),
+                        lineRef = obj.optString("lineRef", ""),
+                        lineName = obj.optString("lineName", ""),
+                        destinationName = obj.optString("destinationName", ""),
+                        routeColorHex = obj.optString("routeColorHex", "F18700"),
+                        routeTextColorHex = obj.optString("routeTextColorHex", "FFFFFF"),
+                        aimedDepartureTimeFormatted = obj.optString("aimed", ""),
+                        expectedDepartureTimeFormatted = obj.optNullableString("expected"),
+                        delayMinutes = obj.optInt("delayMinutes", 0),
+                        status = status,
+                        isRealTime = obj.optBoolean("isRealTime", true),
+                        minutesUntilDeparture = adjustedMins.coerceAtLeast(0L),
+                        comparisonLabel = obj.optString("comparisonLabel", ""),
+                        iconUrl = obj.optNullableString("iconUrl"),
+                        isDelayIndeterminate = obj.optBoolean("isDelayIndeterminate", false),
+                        rawDelayMinutes = if (obj.isNull("rawDelayMinutes")) null else obj.optInt("rawDelayMinutes"),
+                        hasRealGtfsMatch = obj.optBoolean("hasRealGtfsMatch", false)
+                    )
+                )
+            }
+            val isNotServed = root.optBoolean("isStopNotServed", false)
+            if (list.isEmpty() && !isNotServed) return null
+            CachedDeparturesSnapshot(
+                stopId = savedStopId,
+                departures = list.sortedBy { it.minutesUntilDeparture },
+                isStopNotServed = isNotServed,
+                notServedMessage = root.optNullableString("notServedMessage"),
+                isTheoreticalFallback = root.optBoolean("isTheoreticalFallback", false),
+                savedAtMs = savedAtMs
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Erreur lecture cache départs : ${e.message}")
+            null
+        }
+    }
+
     fun clearAll() {
         synchronized(this) {
-            listOf(iconsFile, routesFile, stopsFile, gtfsZipFile, gtfsMetaFile).forEach { file ->
-                try {
-                    if (file.exists()) file.delete()
-                } catch (_: Exception) {}
+            val fileNames = listOf(
+                iconsFile.name,
+                routesFile.name,
+                stopsFile.name,
+                gtfsZipFile.name,
+                gtfsMetaFile.name,
+                lastDeparturesFile.name
+            )
+            listOf(persistentDir, legacyCacheDir).forEach { dir ->
+                fileNames.forEach { name ->
+                    try {
+                        val file = File(dir, name)
+                        if (file.exists()) file.delete()
+                    } catch (_: Exception) {}
+                }
             }
         }
     }

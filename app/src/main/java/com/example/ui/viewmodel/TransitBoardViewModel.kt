@@ -15,6 +15,7 @@ import com.example.data.model.InAppRefreshFrequency
 import com.example.data.model.NotServedEntry
 import com.example.data.model.ParkAndRide
 import com.example.data.model.PrimaryColorMode
+import com.example.data.model.RouteLineDetail
 import com.example.data.model.ThemeMode
 import com.example.data.model.TrafficAlert
 import com.example.data.model.TrafficRefreshFrequency
@@ -32,7 +33,10 @@ import com.example.data.remote.TrafficAlertSyncReceiver
 import com.example.data.repository.DeparturesResult
 import com.example.data.repository.IdelisRepository
 import com.example.ui.widget.IdelisAppWidgetProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +45,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -54,7 +59,23 @@ enum class AppTab(val title: String) {
     API_CONSOLE("APIs & OpenData")
 }
 
+data class WelcomeDownloadState(
+    val isRunning: Boolean = false,
+    val isCompleted: Boolean = false,
+    val hasPartialError: Boolean = false,
+    val errorMessage: String? = null,
+    val progress: Float = 0f,
+    val currentStepText: String = "Préparation du réseau Idelis...",
+    val routesDone: Boolean = false,
+    val stopsDone: Boolean = false,
+    val gtfsDone: Boolean = false,
+    val departuresDone: Boolean = false
+)
+
 data class TransitBoardUiState(
+    val showWelcomeScreen: Boolean = false,
+    val welcomeState: WelcomeDownloadState = WelcomeDownloadState(),
+    val showAllDepartures: Boolean = false,
     val currentTab: AppTab = AppTab.DEPARTURES,
     val selectedStop: GtfsStop? = null,
     val departures: List<DepartureComparison> = emptyList(),
@@ -150,8 +171,40 @@ class TransitBoardViewModel(
     private val preferencesManager: PreferencesManager? = null
 ) : ViewModel() {
 
+    private val initialShowWelcome: Boolean =
+        preferencesManager?.shouldShowWelcomeOnLaunch() == true
+
+    private val initialStopOnLaunch: GtfsStop = resolveInitialStopSync()
+
+    private fun resolveInitialStopSync(): GtfsStop {
+        preferencesManager?.getLastSelectedStopSnapshot()?.let { return it }
+        val savedId = preferencesManager?.getLastSelectedStopId()?.takeIf { it.isNotBlank() }
+        val targetId = savedId ?: preferencesManager?.getFavoriteStopIds()?.firstOrNull()
+        if (!targetId.isNullOrBlank()) {
+            com.example.data.local.GtfsDatabaseSeeder.INITIAL_STOPS
+                .firstOrNull { it.stopId == targetId }
+                ?.let { return it }
+            if (targetId == "WEB_Bosquet" || targetId == "ID_BOSQUET") {
+                return IdelisRepository.DEFAULT_INITIAL_STOP
+            }
+            if (targetId.startsWith("WEB_")) {
+                val clean = targetId.removePrefix("WEB_").replace('_', ' ').trim()
+                return GtfsStop(
+                    stopId = targetId,
+                    stopName = clean.ifBlank { "Arrêt Idelis" },
+                    stopDesc = "Arrêt réseau idelis.fr",
+                    parentStation = targetId.removePrefix("WEB_").trim()
+                )
+            }
+        }
+        return IdelisRepository.DEFAULT_INITIAL_STOP
+    }
+
     private val _uiState = MutableStateFlow(
         TransitBoardUiState(
+            showWelcomeScreen = initialShowWelcome,
+            selectedStop = initialStopOnLaunch,
+            isLoading = !initialShowWelcome,
             isDarkTheme = preferencesManager?.isDarkThemeEnabled() ?: false,
             themeMode = preferencesManager?.getThemeMode() ?: ThemeMode.SYSTEM,
             primaryColorMode = preferencesManager?.getPrimaryColorMode() ?: PrimaryColorMode.APP_DEFAULT,
@@ -194,6 +247,7 @@ class TransitBoardViewModel(
     private var refreshJob: Job? = null
     private var downloadDataJob: Job? = null
     private var gtfsSyncJob: Job? = null
+    private var welcomeJob: Job? = null
     private var usageStatsPingJob: Job? = null
     private var routeDetailLoadJob: Job? = null
 
@@ -232,25 +286,293 @@ class TransitBoardViewModel(
     }
 
     init {
-        // 1. PRIORITÉ ABSOLUE : hydrater les caches disque locaux et afficher immédiatement les prochains bus
-        viewModelScope.launch {
-            repository.hydrateCachesFromDiskIfNeeded()
-        }
         loadStops()
-        // 2. Télécharger uniquement les référentiels OpenData manquants/expirés après départ des prochains bus
-        downloadDataOnLaunch()
         startAutoRefreshTicker()
         startPeriodicSyncJob()
         startTrafficRefreshJob()
         syncTrafficBackgroundSchedule()
-        // 3. Différer les tâches secondaires pour ne pas concurrencer la requête des prochains passages
-        viewModelScope.launch {
-            delay(1_200L)
+
+        if (initialShowWelcome) {
+            // Premier lancement : tout télécharger proprement pendant l'écran de bienvenue
+            startWelcomeDownload()
+        } else {
+            // Lancement rapide : afficher immédiatement les derniers passages en cache pendant l'actualisation en direct
+            viewModelScope.launch {
+                repository.hydrateMetadataFromDiskIfNeeded()
+                val targetStop = initialStopOnLaunch
+                if (!pendingExternalStopSelection &&
+                    _uiState.value.selectedStop?.stopId == targetStop.stopId &&
+                    _uiState.value.departures.isEmpty()
+                ) {
+                    val cached = repository.loadCachedDeparturesSnapshot(targetStop.stopId, targetStop)
+                    if (cached != null && (cached.departures.isNotEmpty() || cached.isStopNotServed)) {
+                        _uiState.update { current ->
+                            if (current.selectedStop?.stopId == targetStop.stopId && current.departures.isEmpty()) {
+                                val filter = current.selectedLineFilter
+                                val filtered = if (filter != null) {
+                                    cached.departures.filter { it.lineRef.equals(filter, ignoreCase = true) }
+                                } else {
+                                    cached.departures
+                                }
+                                current.copy(
+                                    departures = cached.departures,
+                                    filteredDepartures = filtered,
+                                    availableLines = cached.departures.map { it.lineRef }.distinct(),
+                                    isLoading = false,
+                                    isDeparturesLoading = true,
+                                    isOfflineFallback = false,
+                                    isTheoreticalFallback = cached.isTheoreticalFallback,
+                                    isStopNotServed = cached.isStopNotServed,
+                                    notServedMessage = cached.notServedMessage,
+                                    statusMessage = cached.statusMessage
+                                )
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
+                if (!initialDeparturesRequested && !pendingExternalStopSelection && _uiState.value.selectedStop != null) {
+                    initialDeparturesRequested = true
+                    refreshDepartures(isManual = false, forceRefresh = false)
+                }
+            }
+            // Différer la décompression GTFS et les tâches secondaires pour laisser le direct s'afficher en priorité
+            viewModelScope.launch {
+                delay(450L)
+                refreshJob?.join()
+                repository.hydrateScheduleAndStopsFromDiskIfNeeded()
+                reenrichCurrentDeparturesInPlace()
+                downloadDataOnLaunch()
+                delay(750L)
+                loadComplementaryData(includeTrafficAutoRefresh = true)
+                checkForAppUpdateOnLaunch()
+                loadCurrentVersionReleaseNotes(forceRefresh = false)
+                sendDailyUsageStatsPingOnLaunch()
+            }
+        }
+    }
+
+    private fun reenrichCurrentDeparturesInPlace() {
+        _uiState.update { current ->
+            if (current.departures.isEmpty() && current.notServedEntries.isEmpty()) return@update current
+            val reenriched = repository.reenrichDeparturesWithCurrentCaches(current.departures, current.selectedStop)
+            val currentFilter = current.selectedLineFilter
+            val reenrichedFiltered = if (currentFilter != null) {
+                reenriched.filter { it.lineRef.equals(currentFilter, ignoreCase = true) }
+            } else {
+                reenriched
+            }
+            val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(current.notServedEntries)
+            current.copy(
+                departures = reenriched,
+                filteredDepartures = reenrichedFiltered,
+                notServedEntries = reenrichedNotServed
+            )
+        }
+    }
+
+    fun startWelcomeDownload() {
+        if (welcomeJob?.isActive == true) return
+        welcomeJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingData = true,
+                    isGtfsSyncing = true,
+                    welcomeState = WelcomeDownloadState(
+                        isRunning = true,
+                        isCompleted = false,
+                        hasPartialError = false,
+                        errorMessage = null,
+                        progress = 0.08f,
+                        currentStepText = "Téléchargement des lignes et icônes officielles..."
+                    )
+                )
+            }
+
+            repository.hydrateMetadataFromDiskIfNeeded()
+
+            fun updateWelcomeStep(
+                routesDone: Boolean? = null,
+                stopsDone: Boolean? = null,
+                gtfsDone: Boolean? = null,
+                departuresDone: Boolean? = null,
+                stepText: String? = null
+            ) {
+                _uiState.update { state ->
+                    val prev = state.welcomeState
+                    val r = routesDone ?: prev.routesDone
+                    val s = stopsDone ?: prev.stopsDone
+                    val g = gtfsDone ?: prev.gtfsDone
+                    val d = departuresDone ?: prev.departuresDone
+                    val computedProgress = 0.08f +
+                        (if (r) 0.22f else 0f) +
+                        (if (s) 0.22f else 0f) +
+                        (if (g) 0.30f else 0f) +
+                        (if (d) 0.18f else 0f)
+                    state.copy(
+                        welcomeState = prev.copy(
+                            routesDone = r,
+                            stopsDone = s,
+                            gtfsDone = g,
+                            departuresDone = d,
+                            progress = computedProgress.coerceIn(0f, 1f),
+                            currentStepText = stepText ?: prev.currentStepText
+                        )
+                    )
+                }
+            }
+
+            var routesErr: Throwable? = null
+            var stopsErr: Throwable? = null
+            var gtfsReport: com.example.data.model.GtfsSyncReport? = null
+            var departuresErr: String? = null
+
+            try {
+                coroutineScope {
+                    val routesDeferred = async {
+                        val rDeferred = async { repository.syncOfficialRoutesForSetup(forceRefresh = false) }
+                        val iDeferred = async { repository.syncLineIconsForSetup(forceRefresh = false) }
+                        val err = rDeferred.await() ?: iDeferred.await()
+                        updateWelcomeStep(
+                            routesDone = true,
+                            stepText = "Synchronisation des arrêts du réseau..."
+                        )
+                        err
+                    }
+                    val stopsDeferred = async {
+                        val err = repository.syncStopsCacheForSetup(forceRefresh = false)
+                        updateWelcomeStep(
+                            stopsDone = true,
+                            stepText = "Téléchargement des horaires complets (GTFS)..."
+                        )
+                        err
+                    }
+                    val periodDeferred = async {
+                        repository.refreshCurrentPeriodFromWeb(forceRefresh = false)
+                    }
+                    val gtfsDeferred = async {
+                        val report = repository.syncGtfsZipArchive(
+                            _uiState.value.gtfsZipUrl,
+                            isFirstSync = true
+                        )
+                        if (report.success) {
+                            val now = System.currentTimeMillis()
+                            preferencesManager?.saveLastGtfsSyncTimestamp(now)
+                            _uiState.update {
+                                it.copy(
+                                    lastGtfsSyncTimestamp = now,
+                                    gtfsSyncReport = report,
+                                    activePeriod = repository.getCurrentPeriod(),
+                                    worksNotes = repository.getWorksAlerts()
+                                )
+                            }
+                        } else {
+                            _uiState.update { it.copy(gtfsSyncReport = report) }
+                        }
+                        updateWelcomeStep(
+                            gtfsDone = true,
+                            stepText = "Chargement des prochains bus..."
+                        )
+                        report
+                    }
+                    val departuresDeferred = async {
+                        if (!initialDeparturesRequested && _uiState.value.selectedStop != null) {
+                            initialDeparturesRequested = true
+                            refreshDepartures(isManual = false, forceRefresh = false)
+                            refreshJob?.join()
+                        }
+                        updateWelcomeStep(departuresDone = true)
+                        _uiState.value.departuresErrorMessage
+                    }
+
+                    routesErr = routesDeferred.await()
+                    stopsErr = stopsDeferred.await()
+                    periodDeferred.await()
+                    gtfsReport = gtfsDeferred.await()
+                    departuresErr = departuresDeferred.await()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancellation()
+                routesErr = routesErr ?: e
+            }
+
+            reenrichCurrentDeparturesInPlace()
+
+            val firstFailure = routesErr ?: stopsErr
+            val gtfsErrorMsg = gtfsReport?.takeIf { !it.success }?.errorMessage
+            val hasPartialError = firstFailure != null || gtfsErrorMsg != null || !departuresErr.isNullOrBlank()
+            val errorText = when {
+                firstFailure != null -> NetworkErrorHelper.formatError(
+                    firstFailure,
+                    fallback = "Certaines données réseau n'ont pas pu être téléchargées."
+                )
+                !gtfsErrorMsg.isNullOrBlank() -> gtfsErrorMsg
+                !departuresErr.isNullOrBlank() -> departuresErr
+                else -> null
+            }
+
+            if (!hasPartialError) {
+                preferencesManager?.setWelcomeCompleted(true)
+            }
+
+            _uiState.update {
+                it.copy(
+                    isDownloadingData = false,
+                    isGtfsSyncing = false,
+                    downloadStatus = if (hasPartialError) errorText else "Données Idelis prêtes",
+                    activePeriod = repository.getCurrentPeriod(),
+                    worksNotes = repository.getWorksAlerts(),
+                    welcomeState = it.welcomeState.copy(
+                        isRunning = false,
+                        isCompleted = true,
+                        hasPartialError = hasPartialError,
+                        errorMessage = errorText,
+                        progress = 1f,
+                        currentStepText = if (hasPartialError) {
+                            "Téléchargement terminé avec avertissements"
+                        } else {
+                            "Tout est prêt !"
+                        },
+                        routesDone = routesErr == null,
+                        stopsDone = stopsErr == null,
+                        gtfsDone = gtfsReport?.success == true,
+                        departuresDone = departuresErr == null
+                    )
+                )
+            }
+
+            // Lancer les tâches secondaires discrètement une fois les données principales chargées
             loadComplementaryData(includeTrafficAutoRefresh = true)
             checkForAppUpdateOnLaunch()
             loadCurrentVersionReleaseNotes(forceRefresh = false)
             sendDailyUsageStatsPingOnLaunch()
         }
+    }
+
+    fun completeWelcomeScreen() {
+        preferencesManager?.setWelcomeCompleted(true)
+        _uiState.update { it.copy(showWelcomeScreen = false) }
+        val state = _uiState.value
+        if (state.selectedStop != null &&
+            state.departures.isEmpty() &&
+            !state.isStopNotServed &&
+            !state.isDeparturesLoading &&
+            refreshJob?.isActive != true
+        ) {
+            initialDeparturesRequested = true
+            refreshDepartures(isManual = false, forceRefresh = false)
+        }
+    }
+
+    fun retryWelcomeDownload() {
+        welcomeJob?.cancel()
+        initialDeparturesRequested = false
+        startWelcomeDownload()
+    }
+
+    fun toggleShowAllDepartures() {
+        _uiState.update { it.copy(showAllDepartures = !it.showAllDepartures) }
     }
 
     private fun sendDailyUsageStatsPingOnLaunch() {
@@ -275,9 +597,6 @@ class TransitBoardViewModel(
     private fun downloadDataOnLaunch() {
         downloadDataJob?.cancel()
         downloadDataJob = viewModelScope.launch {
-            // Laisser la requête stop_monitoring partir en premier sans saturation réseau/CPU
-            delay(300L)
-
             val gtfsFreq = _uiState.value.gtfsSyncFrequency
             val lastDownload = preferencesManager?.getLastGtfsSyncTimestamp() ?: 0L
             val isFirstDownload = lastDownload == 0L
@@ -311,23 +630,11 @@ class TransitBoardViewModel(
                 val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { prevOpen ->
                     reenriched.firstOrNull { it.id == prevOpen.id } ?: prevOpen
                 }
-                val refreshedRouteDetail = refreshedOpenDep?.let { openDep ->
-                    val currentStopName = current.selectedStop?.stopName ?: "Pôle Bosquet"
-                    val gtfsStillPending = shouldSyncGtfsNow && com.example.data.remote.GtfsScheduleIndex.current == null
-                    repository.getRouteDetail(
-                        departure = openDep,
-                        currentStopName = currentStopName,
-                        chosenDirection = openDep.destinationName,
-                        isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
-                        isLoadingStops = gtfsStillPending
-                    )
-                }
                 current.copy(
                     departures = reenriched,
                     filteredDepartures = reenrichedFiltered,
                     notServedEntries = reenrichedNotServed,
                     selectedDepartureForRouteDetail = refreshedOpenDep,
-                    selectedRouteDetail = refreshedRouteDetail ?: current.selectedRouteDetail,
                     isDownloadingData = false,
                     downloadStatus = if (result.isSuccess) {
                         result.getOrNull() ?: "Données locales actives"
@@ -341,6 +648,8 @@ class TransitBoardViewModel(
                     worksNotes = repository.getWorksAlerts()
                 )
             }
+            val gtfsStillPending = shouldSyncGtfsNow && com.example.data.remote.GtfsScheduleIndex.current == null
+            refreshOpenRouteDetailOffMain(stillLoading = gtfsStillPending)
 
             // Ne re-déclencher stop_monitoring que si aucun départ n'a encore été chargé au démarrage
             val stateAfter = _uiState.value
@@ -363,18 +672,29 @@ class TransitBoardViewModel(
         viewModelScope.launch {
             repository.getAllStops().collectLatest { stops ->
                 _uiState.update { current ->
-                    val savedStopId = preferencesManager?.getLastSelectedStopId()
-                    val defaultStop = current.selectedStop
-                        ?: if (pendingExternalStopSelection) {
-                            null
+                    val currentSelected = current.selectedStop
+                    val defaultStop = if (currentSelected != null) {
+                        val dbMatch = stops.firstOrNull { it.stopId == currentSelected.stopId }
+                        if (dbMatch != null && (
+                                (currentSelected.stopLat == 0.0 && dbMatch.stopLat != 0.0) ||
+                                (currentSelected.parentStation.isNullOrBlank() && !dbMatch.parentStation.isNullOrBlank())
+                            )
+                        ) {
+                            dbMatch
                         } else {
-                            stops.firstOrNull { it.stopId == savedStopId }
-                                ?: stops.firstOrNull { current.favoriteStopIds.contains(it.stopId) }
-                                ?: stops.firstOrNull { it.stopId == "WEB_Bosquet" }
-                                ?: stops.firstOrNull { it.stopName.contains("Bosquet", true) }
-                                ?: stops.firstOrNull()
-                                ?: com.example.data.repository.IdelisRepository.DEFAULT_INITIAL_STOP
+                            currentSelected
                         }
+                    } else if (pendingExternalStopSelection) {
+                        null
+                    } else {
+                        val savedStopId = preferencesManager?.getLastSelectedStopId()
+                        stops.firstOrNull { it.stopId == savedStopId }
+                            ?: stops.firstOrNull { current.favoriteStopIds.contains(it.stopId) }
+                            ?: stops.firstOrNull { it.stopId == "WEB_Bosquet" }
+                            ?: stops.firstOrNull { it.stopName.contains("Bosquet", true) }
+                            ?: stops.firstOrNull()
+                            ?: com.example.data.repository.IdelisRepository.DEFAULT_INITIAL_STOP
+                    }
                     val initialRecentIds = if (defaultStop != null && current.recentStopIds.isEmpty()) {
                         preferencesManager?.addRecentStopId(defaultStop.stopId)
                             ?: listOf(defaultStop.stopId)
@@ -390,7 +710,12 @@ class TransitBoardViewModel(
                 }
 
                 // Déclencher immédiatement le premier chargement des prochains bus (avant toute purge DB)
-                if (!initialDeparturesRequested && _uiState.value.selectedStop != null) {
+                if (!initialDeparturesRequested &&
+                    !initialShowWelcome &&
+                    !_uiState.value.showWelcomeScreen &&
+                    !pendingExternalStopSelection &&
+                    _uiState.value.selectedStop != null
+                ) {
                     initialDeparturesRequested = true
                     refreshDepartures(isManual = false, forceRefresh = false)
                 }
@@ -815,7 +1140,7 @@ class TransitBoardViewModel(
     }
 
     fun selectStop(stop: GtfsStop) {
-        preferencesManager?.saveLastSelectedStopId(stop.stopId)
+        preferencesManager?.saveLastSelectedStop(stop)
         val updatedRecentIds = preferencesManager?.addRecentStopId(stop.stopId)
             ?: (listOf(stop.stopId) + _uiState.value.recentStopIds)
                 .distinct()
@@ -837,6 +1162,7 @@ class TransitBoardViewModel(
                     filteredDepartures = reenriched,
                     availableLines = reenriched.map { it.lineRef }.distinct(),
                     selectedLineFilter = null,
+                    showAllDepartures = false,
                     isLoading = false,
                     isDeparturesLoading = false,
                     isManualRefreshing = false,
@@ -857,6 +1183,7 @@ class TransitBoardViewModel(
                     filteredDepartures = emptyList(),
                     availableLines = emptyList(),
                     selectedLineFilter = null,
+                    showAllDepartures = false,
                     isLoading = true,
                     isDeparturesLoading = true,
                     isManualRefreshing = false,
@@ -1212,106 +1539,156 @@ class TransitBoardViewModel(
         }
     }
 
+    private fun buildSkeletonRouteDetail(departure: DepartureComparison): RouteLineDetail {
+        val lineCode = departure.lineRef.trim().ifBlank { departure.lineName.trim() }
+        val cleanLabel = departure.lineName.ifBlank {
+            if (lineCode.isNotBlank()) "Ligne $lineCode" else "Ligne de bus"
+        }
+        val cleanDest = departure.destinationName.trim().ifBlank { cleanLabel }
+        return RouteLineDetail(
+            lineCode = lineCode,
+            lineLabel = cleanLabel,
+            routeLongName = cleanLabel,
+            colorHex = departure.routeColorHex,
+            textColorHex = departure.routeTextColorHex,
+            iconUrl = departure.iconUrl,
+            availableDirections = emptyList(),
+            selectedDirection = cleanDest,
+            terminusName = cleanDest,
+            startName = "",
+            totalStopsCount = 0,
+            stops = emptyList(),
+            isTerminusAtTop = true,
+            quaiLabel = com.example.data.remote.IdelisWebScraperService.extractQuaiLabel(departure.destinationName),
+            waitMinutes = departure.minutesUntilDeparture,
+            aimedTimeFormatted = departure.aimedDepartureTimeFormatted.takeIf { it.isNotBlank() },
+            expectedTimeFormatted = departure.expectedDepartureTimeFormatted?.takeIf { it.isNotBlank() },
+            delayMinutes = departure.delayMinutes,
+            departureStatus = departure.status,
+            isRealTime = departure.isRealTime,
+            isDelayIndeterminate = departure.isDelayIndeterminate,
+            rawDelayMinutes = departure.rawDelayMinutes,
+            stopsRemainingToTerminus = null,
+            isLoadingStops = true
+        )
+    }
+
+    private suspend fun refreshOpenRouteDetailOffMain(
+        stillLoading: Boolean,
+        expectedDepartureId: String? = null,
+        errorMessage: String? = null
+    ) {
+        val stateSnapshot = _uiState.value
+        val activeDep = stateSnapshot.selectedDepartureForRouteDetail ?: return
+        if (expectedDepartureId != null && activeDep.id != expectedDepartureId) return
+        val stopName = stateSnapshot.selectedStop?.stopName ?: "Pôle Bosquet"
+        val isTerminusAtTop = stateSnapshot.selectedRouteDetail?.isTerminusAtTop ?: true
+
+        val computed = withContext(Dispatchers.Default) {
+            repository.getRouteDetail(
+                departure = activeDep,
+                currentStopName = stopName,
+                chosenDirection = activeDep.destinationName,
+                isTerminusAtTop = isTerminusAtTop,
+                isLoadingStops = stillLoading
+            ).let { detail ->
+                if (!stillLoading && detail.stops.isEmpty() && !errorMessage.isNullOrBlank()) {
+                    detail.copy(errorMessage = errorMessage)
+                } else {
+                    detail
+                }
+            }
+        }
+
+        _uiState.update { latest ->
+            if (latest.selectedDepartureForRouteDetail?.id == activeDep.id) {
+                latest.copy(selectedRouteDetail = computed)
+            } else {
+                latest
+            }
+        }
+    }
+
     /**
      * Ouvre la vue des arrêts d'une ligne lors d'un appui sur un bus sur le premier écran.
-     * Affiche le terminus fixe en haut et tous les arrêts dans l'ordre jusqu'au départ en bas.
+     * Affiche immédiatement l'en-tête puis calcule l'itinéraire complet hors du thread principal.
      */
     fun selectDepartureForRouteDetail(departure: DepartureComparison) {
         routeDetailLoadJob?.cancel()
-        val currentStop = _uiState.value.selectedStop?.stopName ?: "Pôle Bosquet"
         val needsHydrateOrFetch = com.example.data.remote.GtfsScheduleIndex.current == null ||
             IdelisRepository.globalDownloadedStopsCache.isEmpty()
 
-        val initialDetail = repository.getRouteDetail(
-            departure = departure,
-            currentStopName = currentStop,
-            chosenDirection = departure.destinationName,
-            isTerminusAtTop = true,
-            isLoadingStops = needsHydrateOrFetch
-        )
         _uiState.update {
             it.copy(
                 selectedDepartureForRouteDetail = departure,
-                selectedRouteDetail = initialDetail
+                selectedRouteDetail = buildSkeletonRouteDetail(departure)
             )
         }
 
-        if (needsHydrateOrFetch) {
-            routeDetailLoadJob = viewModelScope.launch {
-                var lastFetchError: Throwable? = null
+        routeDetailLoadJob = viewModelScope.launch {
+            var lastFetchError: Throwable? = null
 
-                fun updateModalIfStillOpen(stillLoading: Boolean, errorMessage: String? = null) {
-                    val stateNow = _uiState.value
-                    val activeDep = stateNow.selectedDepartureForRouteDetail ?: return
-                    if (activeDep.id != departure.id) return
-                    val stopName = stateNow.selectedStop?.stopName ?: "Pôle Bosquet"
-                    val updated = repository.getRouteDetail(
-                        departure = activeDep,
-                        currentStopName = stopName,
-                        chosenDirection = activeDep.destinationName,
-                        isTerminusAtTop = stateNow.selectedRouteDetail?.isTerminusAtTop ?: true,
-                        isLoadingStops = stillLoading
-                    ).let { detail ->
-                        if (!stillLoading && detail.stops.isEmpty() && !errorMessage.isNullOrBlank()) {
-                            detail.copy(errorMessage = errorMessage)
-                        } else {
-                            detail
-                        }
-                    }
-                    _uiState.update { latest ->
-                        if (latest.selectedDepartureForRouteDetail?.id == departure.id) {
-                            latest.copy(selectedRouteDetail = updated)
-                        } else {
-                            latest
-                        }
-                    }
-                }
+            // 0. Calcul immédiat hors thread principal à partir des caches déjà en mémoire
+            refreshOpenRouteDetailOffMain(
+                stillLoading = needsHydrateOrFetch,
+                expectedDepartureId = departure.id
+            )
+            if (!needsHydrateOrFetch) {
+                return@launch
+            }
 
-                // 1. Hydrater depuis le disque (rapide)
+            // 1. Hydrater depuis le disque (rapide)
+            try {
+                repository.hydrateCachesFromDiskIfNeeded()
+            } catch (e: Exception) {
+                e.rethrowIfCancellation()
+                lastFetchError = e
+            }
+            refreshOpenRouteDetailOffMain(
+                stillLoading = com.example.data.remote.GtfsScheduleIndex.current == null ||
+                    IdelisRepository.globalDownloadedStopsCache.isEmpty(),
+                expectedDepartureId = departure.id
+            )
+
+            // 2. Télécharger les arrêts OpenDataSoft si absents (contient toutes les lignes et arrêts)
+            if (IdelisRepository.globalDownloadedStopsCache.isEmpty()) {
                 try {
-                    repository.hydrateCachesFromDiskIfNeeded()
+                    repository.ensureStopsCacheLoaded(forceRefresh = true)
+                    repository.ensureOfficialRoutesLoaded(forceRefresh = false)
                 } catch (e: Exception) {
                     e.rethrowIfCancellation()
                     lastFetchError = e
                 }
-                updateModalIfStillOpen(
-                    stillLoading = com.example.data.remote.GtfsScheduleIndex.current == null ||
-                        IdelisRepository.globalDownloadedStopsCache.isEmpty()
+                refreshOpenRouteDetailOffMain(
+                    stillLoading = com.example.data.remote.GtfsScheduleIndex.current == null,
+                    expectedDepartureId = departure.id
                 )
-
-                // 2. Télécharger les arrêts OpenDataSoft si absents (contient toutes les lignes et arrêts)
-                if (IdelisRepository.globalDownloadedStopsCache.isEmpty()) {
-                    try {
-                        repository.ensureStopsCacheLoaded(forceRefresh = true)
-                        repository.ensureOfficialRoutesLoaded(forceRefresh = false)
-                    } catch (e: Exception) {
-                        e.rethrowIfCancellation()
-                        lastFetchError = e
-                    }
-                    updateModalIfStillOpen(stillLoading = com.example.data.remote.GtfsScheduleIndex.current == null)
-                }
-
-                // 3. Télécharger / indexer le GTFS ZIP si encore absent (ordre stop_sequence exact)
-                if (com.example.data.remote.GtfsScheduleIndex.current == null) {
-                    try {
-                        val res = repository.downloadOpenDataOnLaunch(forceRefresh = false, skipGtfsZip = false)
-                        if (res.isFailure && lastFetchError == null) {
-                            lastFetchError = res.exceptionOrNull()
-                        }
-                    } catch (e: Exception) {
-                        e.rethrowIfCancellation()
-                        lastFetchError = e
-                    }
-                }
-
-                val formattedError = lastFetchError?.let { err ->
-                    NetworkErrorHelper.formatError(
-                        err,
-                        fallback = "Impossible de charger les arrêts de la ligne. Vérifiez votre connexion."
-                    )
-                }
-                updateModalIfStillOpen(stillLoading = false, errorMessage = formattedError)
             }
+
+            // 3. Télécharger / indexer le GTFS ZIP si encore absent (ordre stop_sequence exact)
+            if (com.example.data.remote.GtfsScheduleIndex.current == null) {
+                try {
+                    val res = repository.downloadOpenDataOnLaunch(forceRefresh = false, skipGtfsZip = false)
+                    if (res.isFailure && lastFetchError == null) {
+                        lastFetchError = res.exceptionOrNull()
+                    }
+                } catch (e: Exception) {
+                    e.rethrowIfCancellation()
+                    lastFetchError = e
+                }
+            }
+
+            val formattedError = lastFetchError?.let { err ->
+                NetworkErrorHelper.formatError(
+                    err,
+                    fallback = "Impossible de charger les arrêts de la ligne. Vérifiez votre connexion."
+                )
+            }
+            refreshOpenRouteDetailOffMain(
+                stillLoading = false,
+                expectedDepartureId = departure.id,
+                errorMessage = formattedError
+            )
         }
     }
 
@@ -1531,18 +1908,6 @@ class TransitBoardViewModel(
                                     kotlin.math.abs(it.minutesUntilDeparture - openDep.minutesUntilDeparture) <= 2
                             }
                     }
-                    val updatedOpenRouteDetail = refreshedOpenDep?.let { latestDep ->
-                        val stopName = refreshedSelectedStop?.stopName ?: "Pôle Bosquet"
-                        val gtfsStillPending = com.example.data.remote.GtfsScheduleIndex.current == null &&
-                            current.selectedRouteDetail?.isLoadingStops == true
-                        repository.getRouteDetail(
-                            departure = latestDep,
-                            currentStopName = stopName,
-                            chosenDirection = latestDep.destinationName,
-                            isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
-                            isLoadingStops = gtfsStillPending
-                        )
-                    }
                     current.copy(
                         selectedStop = refreshedSelectedStop,
                         departures = result.departures,
@@ -1560,10 +1925,12 @@ class TransitBoardViewModel(
                         isStopNotServed = result.isStopNotServed,
                         notServedMessage = result.notServedMessage,
                         notServedEntries = result.notServedEntries,
-                        selectedDepartureForRouteDetail = refreshedOpenDep ?: current.selectedDepartureForRouteDetail,
-                        selectedRouteDetail = updatedOpenRouteDetail ?: current.selectedRouteDetail
+                        selectedDepartureForRouteDetail = refreshedOpenDep ?: current.selectedDepartureForRouteDetail
                     )
                 }
+                val gtfsStillPending = com.example.data.remote.GtfsScheduleIndex.current == null &&
+                    _uiState.value.selectedRouteDetail?.isLoadingStops == true
+                refreshOpenRouteDetailOffMain(stillLoading = gtfsStillPending)
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 if (_uiState.value.selectedStop?.stopId != stop.stopId) {
@@ -1660,22 +2027,11 @@ class TransitBoardViewModel(
                 val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { prevOpen ->
                     reenriched.firstOrNull { it.id == prevOpen.id } ?: prevOpen
                 }
-                val refreshedRouteDetail = refreshedOpenDep?.let { openDep ->
-                    val currentStopName = current.selectedStop?.stopName ?: "Pôle Bosquet"
-                    repository.getRouteDetail(
-                        departure = openDep,
-                        currentStopName = currentStopName,
-                        chosenDirection = openDep.destinationName,
-                        isTerminusAtTop = current.selectedRouteDetail?.isTerminusAtTop ?: true,
-                        isLoadingStops = false
-                    )
-                }
                 current.copy(
                     departures = reenriched,
                     filteredDepartures = reenrichedFiltered,
                     notServedEntries = reenrichedNotServed,
                     selectedDepartureForRouteDetail = refreshedOpenDep,
-                    selectedRouteDetail = refreshedRouteDetail ?: current.selectedRouteDetail,
                     isGtfsSyncing = false,
                     gtfsSyncReport = report,
                     activePeriod = repository.getCurrentPeriod(),
@@ -1688,6 +2044,7 @@ class TransitBoardViewModel(
                     }
                 )
             }
+            refreshOpenRouteDetailOffMain(stillLoading = false)
             if (refreshAfter ||
                 _uiState.value.isTheoreticalFallback ||
                 (_uiState.value.departures.isEmpty() && !_uiState.value.isStopNotServed && _uiState.value.lastUpdatedFormatted.isBlank())
@@ -2095,6 +2452,7 @@ class TransitBoardViewModel(
         refreshJob?.cancel()
         downloadDataJob?.cancel()
         gtfsSyncJob?.cancel()
+        welcomeJob?.cancel()
         usageStatsPingJob?.cancel()
         routeDetailLoadJob?.cancel()
     }

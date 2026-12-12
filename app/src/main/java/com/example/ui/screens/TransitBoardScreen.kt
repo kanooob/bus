@@ -34,7 +34,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -82,6 +82,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.data.model.DepartureComparison
 import com.example.data.model.NotServedEntry
 import com.example.data.model.UpdateNetworkMode
 import com.example.data.remote.AppUpdateNotifier
@@ -89,6 +95,7 @@ import com.example.data.remote.AppUpdateState
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubUpdaterService
 import com.example.data.remote.formatReleaseNotesForDisplay
+import com.example.data.repository.IdelisRepository
 import com.example.ui.components.IdelisDepartureRow
 import com.example.ui.components.IdelisSketchTopBar
 import com.example.ui.components.SettingsModal
@@ -97,6 +104,7 @@ import com.example.ui.components.TrafficInfoModal
 import com.example.ui.theme.SketchRed
 import com.example.ui.viewmodel.TransitBoardViewModel
 import java.io.File
+import java.util.Locale
 
 /**
  * Écran principal simple et direct conforme au croquis utilisateur :
@@ -127,14 +135,26 @@ fun TransitBoardScreen(
         viewModel.markNotificationPermissionAsked()
     }
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    LaunchedEffect(uiState.showWelcomeScreen) {
+        if (!uiState.showWelcomeScreen &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !AppUpdateNotifier.hasNotificationPermission(context) &&
             !viewModel.hasAskedNotificationPermission()
         ) {
             viewModel.markNotificationPermissionAsked()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    if (uiState.showWelcomeScreen) {
+        WelcomeScreen(
+            welcomeState = uiState.welcomeState,
+            onContinue = { viewModel.completeWelcomeScreen() },
+            onSkip = { viewModel.completeWelcomeScreen() },
+            onRetry = { viewModel.retryWelcomeDownload() },
+            modifier = modifier
+        )
+        return
     }
 
     LaunchedEffect(uiState.trafficInfoPromptVisible) {
@@ -407,6 +427,18 @@ fun TransitBoardScreen(
                         }
                     }
                 } else {
+                    val essentialDepartures = remember(uiState.filteredDepartures) {
+                        selectImportantDepartures(uiState.filteredDepartures)
+                    }
+                    val canCollapse = uiState.selectedLineFilter == null &&
+                        essentialDepartures.size < uiState.filteredDepartures.size
+                    val displayedDepartures = if (uiState.showAllDepartures || !canCollapse) {
+                        uiState.filteredDepartures
+                    } else {
+                        essentialDepartures
+                    }
+                    val hiddenCount = (uiState.filteredDepartures.size - displayedDepartures.size).coerceAtLeast(0)
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -447,17 +479,56 @@ fun TransitBoardScreen(
                             }
                         }
 
-                        items(
-                            items = uiState.filteredDepartures,
-                            key = { it.id }
-                        ) { departure ->
+                        itemsIndexed(
+                            items = displayedDepartures,
+                            key = { _, it -> it.id }
+                        ) { index, departure ->
                             IdelisDepartureRow(
                                 departure = departure,
                                 isDarkTheme = effectiveDarkTheme,
+                                isPriority = index == 0 && departure.isRealTime && !uiState.isTheoreticalFallback,
                                 onClick = {
                                     viewModel.selectDepartureForRouteDetail(departure)
                                 }
                             )
+                        }
+
+                        if (canCollapse) {
+                            item(key = "toggle_all_departures") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TextButton(
+                                        onClick = { viewModel.toggleShowAllDepartures() },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("toggle_all_departures_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (uiState.showAllDepartures) {
+                                                Icons.Default.ExpandLess
+                                            } else {
+                                                Icons.Default.ExpandMore
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (uiState.showAllDepartures) {
+                                                stringResource(R.string.show_essential_departures)
+                                            } else {
+                                                stringResource(R.string.show_all_departures_format, hiddenCount)
+                                            },
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -465,15 +536,19 @@ fun TransitBoardScreen(
         }
 
         // Modale plein écran affichant direction + tous les arrêts de la ligne dans l'ordre
-        val routeDetailToShow = remember(uiState.selectedRouteDetail) {
-            uiState.selectedRouteDetail
-        }
+        val routeDetailToShow = uiState.selectedRouteDetail
         var lastRouteDetail by remember { mutableStateOf(routeDetailToShow) }
         if (routeDetailToShow != null) {
             lastRouteDetail = routeDetailToShow
         }
+        LaunchedEffect(routeDetailToShow == null) {
+            if (routeDetailToShow == null) {
+                kotlinx.coroutines.delay(240L)
+                lastRouteDetail = null
+            }
+        }
         AnimatedVisibility(
-            visible = uiState.selectedRouteDetail != null,
+            visible = routeDetailToShow != null,
             enter = slideInVertically(tween(240)) { it / 5 } + fadeIn(tween(200)),
             exit = slideOutVertically(tween(200)) { it / 5 } + fadeOut(tween(180))
         ) {
@@ -488,7 +563,8 @@ fun TransitBoardScreen(
                         }
                     },
                     onDismissRequest = { viewModel.clearSelectedRouteDetail() },
-                    isDarkTheme = effectiveDarkTheme
+                    isDarkTheme = effectiveDarkTheme,
+                    isVisible = routeDetailToShow != null
                 )
             }
         }
@@ -609,6 +685,31 @@ fun TransitBoardScreen(
             )
         }
     }
+}
+
+internal fun selectImportantDepartures(
+    departures: List<DepartureComparison>,
+    minVisibleCount: Int = 6
+): List<DepartureComparison> {
+    if (departures.size <= minVisibleCount) return departures
+    val seenLineDirections = HashSet<String>()
+    val selectedIds = HashSet<String>()
+
+    for (dep in departures) {
+        val key = "${dep.lineRef.trim().uppercase(Locale.ROOT)}::${IdelisRepository.normalizeDirection(dep.destinationName)}"
+        if (seenLineDirections.add(key)) {
+            selectedIds.add(dep.id)
+        }
+    }
+
+    if (selectedIds.size < minVisibleCount) {
+        for (dep in departures) {
+            if (selectedIds.size >= minVisibleCount) break
+            selectedIds.add(dep.id)
+        }
+    }
+
+    return departures.filter { selectedIds.contains(it.id) }
 }
 
 @Composable

@@ -25,6 +25,13 @@ object GtfsScheduleIndex {
     private const val TAG = "GtfsScheduleIndex"
     val PARIS_TZ: TimeZone = TimeZone.getTimeZone("Europe/Paris")
 
+    private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val QUAI_NUM_KEY_REGEX = Regex("""\bquai[s]?\s+[a-z0-9]+\b""")
+    private val QUAI_WORD_KEY_REGEX = Regex("""\bquai[s]?\b""")
+    private val NON_ALNUM_SPACE_REGEX = Regex("""[^a-z0-9]+""")
+    private val QUAI_DISPLAY_NUM_REGEX = Regex("""(?i)\s+quai[s]?\s+[a-z0-9]+""")
+    private val QUAI_DISPLAY_WORD_REGEX = Regex("""(?i)\s+quai[s]?""")
+
     data class ScheduledTripTimes(
         val tripId: String,
         val patternIndex: Int,
@@ -59,8 +66,17 @@ object GtfsScheduleIndex {
 
     private data class StopMeta(
         val stopName: String,
+        val displayStopName: String,
         val canonicalLower: String,
         val normalizedKey: String
+    )
+
+    private data class RawTrip(
+        val tripId: String,
+        val routeId: String,
+        val serviceId: String,
+        val headsign: String,
+        val directionId: String
     )
 
     private data class TripMeta(
@@ -75,18 +91,40 @@ object GtfsScheduleIndex {
     private data class TripStopPoint(
         val sequence: Int,
         val rowOrder: Int,
-        val stopName: String,
-        val arrivalTime: String,
-        val departureTime: String
+        val displayStopName: String,
+        val canonicalLower: String,
+        val arrMin: Int,
+        val depMin: Int
     )
 
     internal fun parseTimeToMinutesOfDay(raw: String): Int? {
-        val clean = raw.trim()
-        if (clean.isBlank()) return null
-        val parts = clean.split(":")
-        val h = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: return null
-        val m = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return null
-        if (h < 0 || m !in 0..59) return null
+        val len = raw.length
+        if (len == 0) return null
+        var i = 0
+        while (i < len && raw[i] <= ' ') i++
+        if (i >= len) return null
+
+        var h = 0
+        var hDigits = 0
+        while (i < len && raw[i] in '0'..'9') {
+            h = h * 10 + (raw[i] - '0')
+            hDigits++
+            i++
+        }
+        if (hDigits == 0) return null
+        while (i < len && raw[i] <= ' ') i++
+        if (i >= len || raw[i] != ':') return null
+        i++
+        while (i < len && raw[i] <= ' ') i++
+
+        var m = 0
+        var mDigits = 0
+        while (i < len && raw[i] in '0'..'9') {
+            m = m * 10 + (raw[i] - '0')
+            mDigits++
+            i++
+        }
+        if (mDigits == 0 || m !in 0..59) return null
         return h * 60 + m
     }
 
@@ -102,11 +140,23 @@ object GtfsScheduleIndex {
     @Volatile
     private var cachedZipBytes: ByteArray? = null
 
+    @Volatile
+    private var zipBytesProvider: (() -> ByteArray?)? = null
+
+    fun registerZipBytesProvider(provider: () -> ByteArray?) {
+        zipBytesProvider = provider
+    }
+
     fun getCachedZipBytes(): ByteArray? = cachedZipBytes
+
+    fun clearCachedZipBytes() {
+        cachedZipBytes = null
+    }
 
     internal fun resetForTesting() {
         current = null
         cachedZipBytes = null
+        zipBytesProvider = null
     }
 
     fun currentDateString(cal: Calendar = Calendar.getInstance(PARIS_TZ)): String {
@@ -173,13 +223,24 @@ object GtfsScheduleIndex {
     }
 
     fun normalizeStopKey(raw: String): String {
-        val noDiacritics = Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        val lower = raw.lowercase(Locale.ROOT)
+        var hasNonAscii = false
+        for (idx in lower.indices) {
+            if (lower[idx].code >= 128) {
+                hasNonAscii = true
+                break
+            }
+        }
+        val noDiacritics = if (hasNonAscii) {
+            COMBINING_MARKS_REGEX.replace(Normalizer.normalize(lower, Normalizer.Form.NFD), "")
+        } else {
+            lower
+        }
         return noDiacritics
-            .replace(Regex("""\bquai[s]?\s+[a-z0-9]+\b"""), " ")
-            .replace(Regex("""\bquai[s]?\b"""), " ")
+            .replace(QUAI_NUM_KEY_REGEX, " ")
+            .replace(QUAI_WORD_KEY_REGEX, " ")
             .replace(StopSearchMatcher.COMMUNE_PREFIX_REGEX, "")
-            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
             .trim()
     }
 
@@ -204,9 +265,13 @@ object GtfsScheduleIndex {
         val todayStr = currentDateString(targetCal)
         var snap = current
         if (snap != null && snap.dateStr != todayStr) {
-            val raw = cachedZipBytes
+            val raw = cachedZipBytes ?: runCatching { zipBytesProvider?.invoke() }.getOrNull()
             if (raw != null) {
+                val keepInMem = cachedZipBytes != null
                 snap = updateFromZipBytes(raw, targetCal)
+                if (!keepInMem) {
+                    cachedZipBytes = null
+                }
             }
         }
         snap ?: return emptyList()
@@ -232,6 +297,7 @@ object GtfsScheduleIndex {
 
         for (normKey in normCandidates) {
             val found = snap.departuresByNormalizedStop[normKey]
+                ?: snap.departuresByCanonicalStop[normKey]
             if (!found.isNullOrEmpty()) return found
         }
 
@@ -329,8 +395,8 @@ object GtfsScheduleIndex {
             return IdelisRepository.getCanonicalStopName(trimmed)
         }
         val withoutQuai = trimmed
-            .replace(Regex("""(?i)\s+quai[s]?\s+[a-z0-9]+"""), "")
-            .replace(Regex("""(?i)\s+quai[s]?"""), "")
+            .replace(QUAI_DISPLAY_NUM_REGEX, "")
+            .replace(QUAI_DISPLAY_WORD_REGEX, "")
             .trim()
         return withoutQuai.ifBlank { trimmed }
     }
@@ -340,40 +406,39 @@ object GtfsScheduleIndex {
         targetCal: Calendar = Calendar.getInstance(PARIS_TZ)
     ): Snapshot? {
         return try {
-            var calendarText: String? = null
-            var calendarDatesText: String? = null
-            var routesText: String? = null
-            var stopsText: String? = null
-            var tripsText: String? = null
+            var calendars: List<GtfsCalendar> = emptyList()
+            var calendarDates: List<GtfsCalendarDate> = emptyList()
+            var routesMap: Map<String, RouteMeta> = emptyMap()
+            var stopsMap: Map<String, StopMeta> = emptyMap()
+            var rawTrips: List<RawTrip> = emptyList()
 
-            // Passe 1 : lire les fichiers de référence (petits) indépendamment de leur ordre dans le ZIP
+            // Passe 1 : streaming ligne à ligne des fichiers de référence sans charger de gros Strings en RAM
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     val name = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
                     when (name) {
-                        "calendar.txt" -> calendarText = zis.bufferedReader(Charsets.UTF_8).readText()
-                        "calendar_dates.txt" -> calendarDatesText = zis.bufferedReader(Charsets.UTF_8).readText()
-                        "routes.txt" -> routesText = zis.bufferedReader(Charsets.UTF_8).readText()
-                        "stops.txt" -> stopsText = zis.bufferedReader(Charsets.UTF_8).readText()
-                        "trips.txt" -> tripsText = zis.bufferedReader(Charsets.UTF_8).readText()
+                        "calendar.txt" -> calendars = parseCalendars(zis.bufferedReader(Charsets.UTF_8))
+                        "calendar_dates.txt" -> calendarDates = parseCalendarDates(zis.bufferedReader(Charsets.UTF_8))
+                        "routes.txt" -> routesMap = parseRoutes(zis.bufferedReader(Charsets.UTF_8))
+                        "stops.txt" -> stopsMap = parseStops(zis.bufferedReader(Charsets.UTF_8))
+                        "trips.txt" -> rawTrips = parseRawTrips(zis.bufferedReader(Charsets.UTF_8))
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
 
-            val calendars = calendarText?.let { parseCalendars(it) }.orEmpty()
-            val calendarDates = calendarDatesText?.let { parseCalendarDates(it) }.orEmpty()
             val (activeServiceIds, activePeriod, worksNotes) = resolveActiveServicesAndPeriod(
                 calendars = calendars,
                 calendarDates = calendarDates,
                 targetCal = targetCal
             )
+            calendars = emptyList()
+            calendarDates = emptyList()
 
-            val routesMap = routesText?.let { parseRoutes(it) }.orEmpty()
-            val stopsMap = stopsText?.let { parseStops(it) }.orEmpty()
-            val tripsMap = tripsText?.let { parseTripsForSnapshot(it, activeServiceIds) }.orEmpty()
+            val tripsMap = buildTripsMap(rawTrips, activeServiceIds)
+            rawTrips = emptyList()
 
             val byCanonical = HashMap<String, MutableList<GtfsTheoreticalDeparture>>()
             val byNormalized = HashMap<String, MutableList<GtfsTheoreticalDeparture>>()
@@ -410,8 +475,12 @@ object GtfsScheduleIndex {
                                                 if (stopMeta != null) {
                                                     val rawArr = if (arrIdx in parts.indices) parts[arrIdx].trim() else ""
                                                     val rawDepCol = if (depIdx in parts.indices) parts[depIdx].trim() else ""
-                                                    val effectiveArr = rawArr.ifBlank { rawDepCol }
-                                                    val effectiveDep = rawDepCol.ifBlank { rawArr }
+                                                    val arrMin = parseTimeToMinutesOfDay(rawArr)
+                                                        ?: parseTimeToMinutesOfDay(rawDepCol)
+                                                        ?: -1
+                                                    val depMin = parseTimeToMinutesOfDay(rawDepCol)
+                                                        ?: parseTimeToMinutesOfDay(rawArr)
+                                                        ?: -1
                                                     if (trip.collectRouteStops) {
                                                         val seq = if (seqIdx in parts.indices) {
                                                             parts[seqIdx].trim().toIntOrNull() ?: Int.MAX_VALUE
@@ -419,21 +488,22 @@ object GtfsScheduleIndex {
                                                             Int.MAX_VALUE
                                                         }
                                                         tripStopPoints
-                                                            .getOrPut(tripId) { ArrayList(24) }
+                                                            .getOrPut(tripId) { ArrayList(20) }
                                                             .add(
                                                                 TripStopPoint(
                                                                     sequence = seq,
                                                                     rowOrder = rowOrder++,
-                                                                    stopName = stopMeta.stopName,
-                                                                    arrivalTime = effectiveArr,
-                                                                    departureTime = effectiveDep
+                                                                    displayStopName = stopMeta.displayStopName,
+                                                                    canonicalLower = stopMeta.canonicalLower,
+                                                                    arrMin = arrMin,
+                                                                    depMin = depMin
                                                                 )
                                                             )
                                                     }
                                                     if (trip.isActive) {
                                                         val rawDep = when {
-                                                            depIdx in parts.indices && parts[depIdx].isNotBlank() -> parts[depIdx].trim()
-                                                            arrIdx in parts.indices && parts[arrIdx].isNotBlank() -> parts[arrIdx].trim()
+                                                            rawDepCol.isNotBlank() -> rawDepCol
+                                                            rawArr.isNotBlank() -> rawArr
                                                             else -> ""
                                                         }
                                                         if (rawDep.isNotBlank()) {
@@ -450,7 +520,9 @@ object GtfsScheduleIndex {
                                                                 departureTime = rawDep
                                                             )
                                                             byCanonical.getOrPut(stopMeta.canonicalLower) { mutableListOf() }.add(dep)
-                                                            if (stopMeta.normalizedKey.isNotBlank()) {
+                                                            if (stopMeta.normalizedKey.isNotBlank() &&
+                                                                stopMeta.normalizedKey != stopMeta.canonicalLower
+                                                            ) {
                                                                 byNormalized.getOrPut(stopMeta.normalizedKey) { mutableListOf() }.add(dep)
                                                             }
                                                         }
@@ -475,6 +547,7 @@ object GtfsScheduleIndex {
                 routesMap = routesMap,
                 tripStopPoints = tripStopPoints
             )
+            tripStopPoints.clear()
 
             val routeColorsByLine = HashMap<String, Pair<String, String>>()
             for ((routeId, meta) in routesMap) {
@@ -539,30 +612,25 @@ object GtfsScheduleIndex {
             val sorted = points.sortedWith(compareBy<TripStopPoint>({ it.sequence }, { it.rowOrder }))
 
             val orderedClean = ArrayList<String>(sorted.size)
+            val orderedCanons = ArrayList<String>(sorted.size)
             val orderedArrMins = ArrayList<Int>(sorted.size)
             val orderedDepMins = ArrayList<Int>(sorted.size)
             var prevCanon: String? = null
             for (pt in sorted) {
-                val cleaned = cleanStopNameForRouteDisplay(pt.stopName)
-                val canon = IdelisRepository.getCanonicalStopName(cleaned).lowercase(Locale.ROOT)
-                val arrMin = parseTimeToMinutesOfDay(pt.arrivalTime)
-                    ?: parseTimeToMinutesOfDay(pt.departureTime)
-                    ?: -1
-                val depMin = parseTimeToMinutesOfDay(pt.departureTime)
-                    ?: parseTimeToMinutesOfDay(pt.arrivalTime)
-                    ?: -1
+                val canon = pt.canonicalLower
                 if (canon != prevCanon) {
-                    orderedClean.add(cleaned)
-                    orderedArrMins.add(arrMin)
-                    orderedDepMins.add(depMin)
+                    orderedClean.add(pt.displayStopName)
+                    orderedCanons.add(canon)
+                    orderedArrMins.add(pt.arrMin)
+                    orderedDepMins.add(pt.depMin)
                     prevCanon = canon
                 } else if (orderedClean.isNotEmpty()) {
                     val lastIdx = orderedClean.lastIndex
-                    if (orderedArrMins[lastIdx] < 0 && arrMin >= 0) {
-                        orderedArrMins[lastIdx] = arrMin
+                    if (orderedArrMins[lastIdx] < 0 && pt.arrMin >= 0) {
+                        orderedArrMins[lastIdx] = pt.arrMin
                     }
-                    if (depMin >= 0) {
-                        orderedDepMins[lastIdx] = depMin
+                    if (pt.depMin >= 0) {
+                        orderedDepMins[lastIdx] = pt.depMin
                     }
                 }
             }
@@ -583,9 +651,7 @@ object GtfsScheduleIndex {
             val dirNormKey = "${lineKey}|${headsign.lowercase(Locale.ROOT)}$dirSuffix"
             displayHeadsigns.putIfAbsent(dirNormKey, headsign)
 
-            val signature = orderedClean.joinToString("|") {
-                IdelisRepository.getCanonicalStopName(it).lowercase(Locale.ROOT)
-            }
+            val signature = orderedCanons.joinToString("|")
             val dirMap = grouped.getOrPut(lineKey) { LinkedHashMap() }
             dirMap.getOrPut(dirNormKey) { mutableListOf() }.add(
                 TripPatternSchedule(
@@ -824,10 +890,9 @@ object GtfsScheduleIndex {
         )
     }
 
-    private fun parseCalendars(content: String): List<GtfsCalendar> {
-        val lines = content.lineSequence().iterator()
-        if (!lines.hasNext()) return emptyList()
-        val headers = parseCsvLine(lines.next().removePrefix("\uFEFF")).map { it.trim().removePrefix("\uFEFF") }
+    private fun parseCalendars(reader: java.io.BufferedReader): List<GtfsCalendar> {
+        val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: return emptyList()
+        val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF") }
         val serviceIdIdx = headers.indexOf("service_id")
         val monIdx = headers.indexOf("monday")
         val tueIdx = headers.indexOf("tuesday")
@@ -841,60 +906,65 @@ object GtfsScheduleIndex {
         if (serviceIdIdx < 0) return emptyList()
 
         val out = mutableListOf<GtfsCalendar>()
-        while (lines.hasNext()) {
-            val line = lines.next()
-            if (line.isBlank()) continue
-            val parts = parseCsvLine(line)
-            if (parts.size <= serviceIdIdx) continue
-            val serviceId = parts[serviceIdIdx].trim()
-            if (serviceId.isBlank()) continue
-            out.add(
-                GtfsCalendar(
-                    serviceId = serviceId,
-                    monday = parts.getOrNull(monIdx)?.toIntOrNull() ?: 0,
-                    tuesday = parts.getOrNull(tueIdx)?.toIntOrNull() ?: 0,
-                    wednesday = parts.getOrNull(wedIdx)?.toIntOrNull() ?: 0,
-                    thursday = parts.getOrNull(thuIdx)?.toIntOrNull() ?: 0,
-                    friday = parts.getOrNull(friIdx)?.toIntOrNull() ?: 0,
-                    saturday = parts.getOrNull(satIdx)?.toIntOrNull() ?: 0,
-                    sunday = parts.getOrNull(sunIdx)?.toIntOrNull() ?: 0,
-                    startDate = parts.getOrNull(startIdx)?.trim().orEmpty(),
-                    endDate = parts.getOrNull(endIdx)?.trim().orEmpty()
-                )
-            )
+        var line = reader.readLine()
+        while (line != null) {
+            if (line.isNotBlank()) {
+                val parts = parseCsvLine(line)
+                if (parts.size > serviceIdIdx) {
+                    val serviceId = parts[serviceIdIdx].trim()
+                    if (serviceId.isNotBlank()) {
+                        out.add(
+                            GtfsCalendar(
+                                serviceId = serviceId,
+                                monday = parts.getOrNull(monIdx)?.toIntOrNull() ?: 0,
+                                tuesday = parts.getOrNull(tueIdx)?.toIntOrNull() ?: 0,
+                                wednesday = parts.getOrNull(wedIdx)?.toIntOrNull() ?: 0,
+                                thursday = parts.getOrNull(thuIdx)?.toIntOrNull() ?: 0,
+                                friday = parts.getOrNull(friIdx)?.toIntOrNull() ?: 0,
+                                saturday = parts.getOrNull(satIdx)?.toIntOrNull() ?: 0,
+                                sunday = parts.getOrNull(sunIdx)?.toIntOrNull() ?: 0,
+                                startDate = parts.getOrNull(startIdx)?.trim().orEmpty(),
+                                endDate = parts.getOrNull(endIdx)?.trim().orEmpty()
+                            )
+                        )
+                    }
+                }
+            }
+            line = reader.readLine()
         }
         return out
     }
 
-    private fun parseCalendarDates(content: String): List<GtfsCalendarDate> {
-        val lines = content.lineSequence().iterator()
-        if (!lines.hasNext()) return emptyList()
-        val headers = parseCsvLine(lines.next().removePrefix("\uFEFF")).map { it.trim().removePrefix("\uFEFF") }
+    private fun parseCalendarDates(reader: java.io.BufferedReader): List<GtfsCalendarDate> {
+        val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: return emptyList()
+        val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF") }
         val serviceIdIdx = headers.indexOf("service_id")
         val dateIdx = headers.indexOf("date")
         val excIdx = headers.indexOf("exception_type")
         if (serviceIdIdx < 0 || dateIdx < 0) return emptyList()
 
         val out = mutableListOf<GtfsCalendarDate>()
-        while (lines.hasNext()) {
-            val line = lines.next()
-            if (line.isBlank()) continue
-            val parts = parseCsvLine(line)
-            if (parts.size <= maxOf(serviceIdIdx, dateIdx)) continue
-            val serviceId = parts[serviceIdIdx].trim()
-            val date = parts[dateIdx].trim()
-            val exc = parts.getOrNull(excIdx)?.trim()?.toIntOrNull() ?: 1
-            if (serviceId.isNotBlank() && date.isNotBlank()) {
-                out.add(GtfsCalendarDate(serviceId = serviceId, date = date, exceptionType = exc))
+        var line = reader.readLine()
+        while (line != null) {
+            if (line.isNotBlank()) {
+                val parts = parseCsvLine(line)
+                if (parts.size > maxOf(serviceIdIdx, dateIdx)) {
+                    val serviceId = parts[serviceIdIdx].trim()
+                    val date = parts[dateIdx].trim()
+                    val exc = parts.getOrNull(excIdx)?.trim()?.toIntOrNull() ?: 1
+                    if (serviceId.isNotBlank() && date.isNotBlank()) {
+                        out.add(GtfsCalendarDate(serviceId = serviceId, date = date, exceptionType = exc))
+                    }
+                }
             }
+            line = reader.readLine()
         }
         return out
     }
 
-    private fun parseRoutes(content: String): Map<String, RouteMeta> {
-        val lines = content.lineSequence().iterator()
-        if (!lines.hasNext()) return emptyMap()
-        val headers = parseCsvLine(lines.next().removePrefix("\uFEFF")).map { it.trim().removePrefix("\uFEFF") }
+    private fun parseRoutes(reader: java.io.BufferedReader): Map<String, RouteMeta> {
+        val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: return emptyMap()
+        val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF") }
         val idIdx = headers.indexOf("route_id")
         val shortIdx = headers.indexOf("route_short_name")
         val longIdx = headers.indexOf("route_long_name")
@@ -903,94 +973,100 @@ object GtfsScheduleIndex {
         if (idIdx < 0) return emptyMap()
 
         val map = HashMap<String, RouteMeta>()
-        while (lines.hasNext()) {
-            val line = lines.next()
-            if (line.isBlank()) continue
-            val parts = parseCsvLine(line)
-            val id = parts.getOrNull(idIdx)?.trim().orEmpty()
-            if (id.isBlank()) continue
-            val shortName = parts.getOrNull(shortIdx)?.trim()?.takeIf { it.isNotBlank() } ?: id
-            val longName = parts.getOrNull(longIdx)?.trim()?.takeIf { it.isNotBlank() } ?: "Ligne $shortName"
-            val color = parts.getOrNull(colorIdx)?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: "009BD9"
-            val text = parts.getOrNull(textIdx)?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: "FFFFFF"
-            map[id] = RouteMeta(shortName, longName, color, text)
+        var line = reader.readLine()
+        while (line != null) {
+            if (line.isNotBlank()) {
+                val parts = parseCsvLine(line)
+                val id = parts.getOrNull(idIdx)?.trim().orEmpty()
+                if (id.isNotBlank()) {
+                    val shortName = parts.getOrNull(shortIdx)?.trim()?.takeIf { it.isNotBlank() } ?: id
+                    val longName = parts.getOrNull(longIdx)?.trim()?.takeIf { it.isNotBlank() } ?: "Ligne $shortName"
+                    val color = parts.getOrNull(colorIdx)?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: "009BD9"
+                    val text = parts.getOrNull(textIdx)?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: "FFFFFF"
+                    map[id] = RouteMeta(shortName, longName, color, text)
+                }
+            }
+            line = reader.readLine()
         }
         return map
     }
 
-    private fun parseStops(content: String): Map<String, StopMeta> {
-        val lines = content.lineSequence().iterator()
-        if (!lines.hasNext()) return emptyMap()
-        val headers = parseCsvLine(lines.next().removePrefix("\uFEFF")).map { it.trim().removePrefix("\uFEFF").lowercase(Locale.ROOT) }
+    private fun parseStops(reader: java.io.BufferedReader): Map<String, StopMeta> {
+        val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: return emptyMap()
+        val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF").lowercase(Locale.ROOT) }
         val idIdx = headers.indexOf("stop_id")
         val nameIdx = headers.indexOf("stop_name")
         if (idIdx < 0 || nameIdx < 0) return emptyMap()
 
         val map = HashMap<String, StopMeta>()
-        while (lines.hasNext()) {
-            val line = lines.next()
-            if (line.isBlank()) continue
-            val parts = parseCsvLine(line)
-            val id = parts.getOrNull(idIdx)?.trim().orEmpty()
-            val name = parts.getOrNull(nameIdx)?.trim().orEmpty()
-            if (id.isNotBlank() && name.isNotBlank()) {
-                val canonical = IdelisRepository.getCanonicalStopName(name).lowercase(Locale.ROOT)
-                val normalized = normalizeStopKey(name)
-                map[id] = StopMeta(name, canonical, normalized)
+        var line = reader.readLine()
+        while (line != null) {
+            if (line.isNotBlank()) {
+                val parts = parseCsvLine(line)
+                val id = parts.getOrNull(idIdx)?.trim().orEmpty()
+                val name = parts.getOrNull(nameIdx)?.trim().orEmpty()
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    val displayName = cleanStopNameForRouteDisplay(name)
+                    val canonical = IdelisRepository.getCanonicalStopName(displayName).lowercase(Locale.ROOT)
+                    val normalized = normalizeStopKey(name)
+                    map[id] = StopMeta(name, displayName, canonical, normalized)
+                }
             }
+            line = reader.readLine()
         }
         return map
     }
 
-    private fun parseTripsForSnapshot(
-        content: String,
-        activeServiceIds: Set<String>
-    ): Map<String, TripMeta> {
-        val lines = content.lineSequence().iterator()
-        if (!lines.hasNext()) return emptyMap()
-        val headers = parseCsvLine(lines.next().removePrefix("\uFEFF")).map { it.trim().removePrefix("\uFEFF").lowercase(Locale.ROOT) }
+    private fun parseRawTrips(reader: java.io.BufferedReader): List<RawTrip> {
+        val headerLine = reader.readLine()?.removePrefix("\uFEFF") ?: return emptyList()
+        val headers = parseCsvLine(headerLine).map { it.trim().removePrefix("\uFEFF").lowercase(Locale.ROOT) }
         val tripIdIdx = headers.indexOf("trip_id")
         val routeIdIdx = headers.indexOf("route_id")
         val serviceIdIdx = headers.indexOf("service_id")
         val headsignIdx = headers.indexOf("trip_headsign")
         val directionIdIdx = headers.indexOf("direction_id")
-        if (tripIdIdx < 0 || routeIdIdx < 0) return emptyMap()
-
-        data class RawTrip(
-            val tripId: String,
-            val routeId: String,
-            val serviceId: String,
-            val headsign: String,
-            val directionId: String,
-            val isActive: Boolean
-        )
+        if (tripIdIdx < 0 || routeIdIdx < 0) return emptyList()
 
         val rawTrips = ArrayList<RawTrip>(1024)
-        val activeRouteHeadsigns = HashSet<String>()
-        val filterByService = activeServiceIds.isNotEmpty()
-
-        while (lines.hasNext()) {
-            val line = lines.next()
-            if (line.isBlank()) continue
-            val parts = parseCsvLine(line)
-            val tripId = parts.getOrNull(tripIdIdx)?.trim().orEmpty()
-            val routeId = parts.getOrNull(routeIdIdx)?.trim().orEmpty()
-            val serviceId = parts.getOrNull(serviceIdIdx)?.trim().orEmpty()
-            val headsign = parts.getOrNull(headsignIdx)?.trim().orEmpty()
-            val directionId = parts.getOrNull(directionIdIdx)?.trim().orEmpty()
-            if (tripId.isNotBlank() && routeId.isNotBlank()) {
-                val isActive = !filterByService || serviceId in activeServiceIds
-                if (isActive) {
-                    activeRouteHeadsigns.add("$routeId|$directionId|${headsign.lowercase(Locale.ROOT)}")
+        var line = reader.readLine()
+        while (line != null) {
+            if (line.isNotBlank()) {
+                val parts = parseCsvLine(line)
+                val tripId = parts.getOrNull(tripIdIdx)?.trim().orEmpty()
+                val routeId = parts.getOrNull(routeIdIdx)?.trim().orEmpty()
+                if (tripId.isNotBlank() && routeId.isNotBlank()) {
+                    val serviceId = parts.getOrNull(serviceIdIdx)?.trim().orEmpty()
+                    val headsign = parts.getOrNull(headsignIdx)?.trim().orEmpty()
+                    val directionId = parts.getOrNull(directionIdIdx)?.trim().orEmpty()
+                    rawTrips.add(RawTrip(tripId, routeId, serviceId, headsign, directionId))
                 }
-                rawTrips.add(RawTrip(tripId, routeId, serviceId, headsign, directionId, isActive))
+            }
+            line = reader.readLine()
+        }
+        return rawTrips
+    }
+
+    private fun buildTripsMap(
+        rawTrips: List<RawTrip>,
+        activeServiceIds: Set<String>
+    ): Map<String, TripMeta> {
+        if (rawTrips.isEmpty()) return emptyMap()
+        val filterByService = activeServiceIds.isNotEmpty()
+        val activeRouteHeadsigns = HashSet<String>()
+        val activeFlags = BooleanArray(rawTrips.size)
+
+        for ((idx, rt) in rawTrips.withIndex()) {
+            val isActive = !filterByService || rt.serviceId in activeServiceIds
+            activeFlags[idx] = isActive
+            if (isActive) {
+                activeRouteHeadsigns.add("${rt.routeId}|${rt.directionId}|${rt.headsign.lowercase(Locale.ROOT)}")
             }
         }
 
         val map = HashMap<String, TripMeta>(rawTrips.size)
         val inactiveIndicesByKey = HashMap<String, MutableList<Int>>()
         for ((idx, rt) in rawTrips.withIndex()) {
-            if (rt.isActive) {
+            if (activeFlags[idx]) {
                 map[rt.tripId] = TripMeta(
                     routeId = rt.routeId,
                     serviceId = rt.serviceId,
@@ -1007,9 +1083,9 @@ object GtfsScheduleIndex {
             }
         }
 
-        // Échantillonner jusqu'à 160 trajets répartis sur toute la journée par couple ligne/sens sans service actif
-        // pour couvrir aussi bien les courses du matin, de l'après-midi et de la soirée.
-        val maxInactiveSamplesPerKey = 160
+        // Échantillonner jusqu'à 48 trajets répartis sur toute la journée par couple ligne/sens sans service actif
+        // pour limiter la mémoire tout en couvrant matin, après-midi et soirée.
+        val maxInactiveSamplesPerKey = 48
         for ((_, indices) in inactiveIndicesByKey) {
             if (indices.size <= maxInactiveSamplesPerKey) {
                 for (idx in indices) {

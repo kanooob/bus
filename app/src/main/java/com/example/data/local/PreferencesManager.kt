@@ -39,6 +39,11 @@ class PreferencesManager(context: Context) {
         private const val KEY_LAST_APP_UPDATE_CHECK_TIME = "last_app_update_check_timestamp"
         private const val KEY_LAST_NOTIFIED_UPDATE_TAG = "last_notified_update_tag"
         private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
+        private const val KEY_WELCOME_COMPLETED = "welcome_completed"
+        private const val KEY_LAST_STOP_NAME = "last_selected_stop_name"
+        private const val KEY_LAST_STOP_POLE = "last_selected_stop_pole"
+        private const val KEY_LAST_STOP_LAT = "last_selected_stop_lat"
+        private const val KEY_LAST_STOP_LON = "last_selected_stop_lon"
 
         // Hiérarchie des paramètres
         private const val KEY_THEME_MODE = "theme_mode"
@@ -237,11 +242,61 @@ class PreferencesManager(context: Context) {
         prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, true).apply()
     }
 
+    // Écran de bienvenue (première installation uniquement)
+    fun hasCompletedWelcome(): Boolean = prefs.getBoolean(KEY_WELCOME_COMPLETED, false)
+
+    fun setWelcomeCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_WELCOME_COMPLETED, completed).apply()
+    }
+
+    fun shouldShowWelcomeOnLaunch(): Boolean {
+        if (hasCompletedWelcome()) return false
+        // Ne pas afficher l'écran de bienvenue si des données ou un arrêt ont déjà été synchronisés auparavant
+        val alreadyInitialized = getLastGtfsSyncTimestamp() > 0L ||
+            !getLastSelectedStopId().isNullOrBlank() ||
+            getFavoriteStopIds().isNotEmpty()
+        if (alreadyInitialized) {
+            setWelcomeCompleted(true)
+            return false
+        }
+        return true
+    }
+
     // Favoris et dernier arrêt
     fun getLastSelectedStopId(): String? = prefs.getString(KEY_LAST_STOP_ID, null)
 
     fun saveLastSelectedStopId(stopId: String) {
         prefs.edit().putString(KEY_LAST_STOP_ID, stopId).apply()
+    }
+
+    fun saveLastSelectedStop(stop: com.example.data.model.GtfsStop) {
+        prefs.edit()
+            .putString(KEY_LAST_STOP_ID, stop.stopId)
+            .putString(KEY_LAST_STOP_NAME, stop.stopName)
+            .putString(KEY_LAST_STOP_POLE, stop.parentStation ?: "")
+            .putLong(KEY_LAST_STOP_LAT, java.lang.Double.doubleToRawLongBits(stop.stopLat))
+            .putLong(KEY_LAST_STOP_LON, java.lang.Double.doubleToRawLongBits(stop.stopLon))
+            .apply()
+    }
+
+    fun getLastSelectedStopSnapshot(): com.example.data.model.GtfsStop? {
+        val id = getLastSelectedStopId()?.takeIf { it.isNotBlank() } ?: return null
+        val name = prefs.getString(KEY_LAST_STOP_NAME, null)?.takeIf { it.isNotBlank() } ?: return null
+        val pole = prefs.getString(KEY_LAST_STOP_POLE, null)?.takeIf { it.isNotBlank() }
+        val lat = if (prefs.contains(KEY_LAST_STOP_LAT)) {
+            java.lang.Double.longBitsToDouble(prefs.getLong(KEY_LAST_STOP_LAT, 0L))
+        } else 0.0
+        val lon = if (prefs.contains(KEY_LAST_STOP_LON)) {
+            java.lang.Double.longBitsToDouble(prefs.getLong(KEY_LAST_STOP_LON, 0L))
+        } else 0.0
+        return com.example.data.model.GtfsStop(
+            stopId = id,
+            stopName = name,
+            stopDesc = pole?.let { "Arrêt réseau idelis.fr (Pôle : $it)" } ?: "Arrêt réseau idelis.fr",
+            parentStation = pole,
+            stopLat = lat,
+            stopLon = lon
+        )
     }
 
     fun getFavoriteStopIds(): Set<String> {

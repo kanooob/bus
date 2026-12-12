@@ -10,4 +10,19 @@
     <string name="notif_channel_traffic_alerts_desc">Notifications lorsqu\'une nouvelle perturbation trafic est signalée sur le réseau</string>
     <string name="notif_channel_widget_updates_name">Actualisation des widgets</string>
     <string name="notif_channel_widget_updates_desc">Notification silencieuse affichée uniquement pendant l\'actualisation des widgets</string>
+    <string name="welcome_title">Bienvenue sur Mon Fébus</string>
+    <string name="welcome_subtitle">Les prochains bus du réseau Idelis en temps réel, instantanément.</string>
+    <string name="welcome_first_sync_note">Première ouverture : téléchargement des lignes, arrêts et horaires pour que les prochains démarrages soient ultra-rapides.</string>
+    <string name="welcome_step_routes">Lignes &amp; icônes officielles</string>
+    <string name="welcome_step_stops">Arrêts du réseau</string>
+    <string name="welcome_step_gtfs">Horaires complets (GTFS)</string>
+    <string name="welcome_step_departures">Prochains passages en direct</string>
+    <string name="welcome_ready_title">Tout est prêt !</string>
+    <string name="welcome_error_title">Téléchargement partiel</string>
+    <string name="welcome_continue_button">Voir les prochains bus</string>
+    <string name="welcome_skip_button">Continuer sans attendre</string>
+    <string name="welcome_retry_button">Réessayer</string>
+    <string name="priority_next_badge">Prochain</string>
+    <string name="show_all_departures_format">Voir tous les passages (+%1$d)</string>
+    <string name="show_essential_departures">Afficher uniquement les plus importants</string>
 </resources>

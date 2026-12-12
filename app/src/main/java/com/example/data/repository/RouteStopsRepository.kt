@@ -29,10 +29,23 @@ class RouteStopsRepository(
         private val QUAI_PAREN_SUFFIX_REGEX = Regex("""\s*\(Quai\s+[^)]+\)\s*$""", RegexOption.IGNORE_CASE)
         private val GENERIC_PAREN_SUFFIX_REGEX = Regex("""\s*\([^)]*\)\s*$""")
         private val QUAI_WORD_REGEX = Regex("""(?i)\bquai[s]?\s+[a-z0-9]+\b|\bquai[s]?\b""")
+        private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val NON_ALNUM_SPACE_REGEX = Regex("[^a-z0-9]+")
+        private val CHRONOBUS_T_REGEX = Regex("""(?i)\bchronobus\s+(T\d+)\b""")
 
         private fun normalizeString(text: String): String {
-            val normalized = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-            return Regex("\\p{InCombiningDiacriticalMarks}+").replace(normalized, "").trim()
+            val lower = text.lowercase(Locale.ROOT)
+            var hasNonAscii = false
+            for (i in lower.indices) {
+                if (lower[i].code >= 128) {
+                    hasNonAscii = true
+                    break
+                }
+            }
+            if (!hasNonAscii) return lower.trim()
+            val normalized = Normalizer.normalize(lower, Normalizer.Form.NFD)
+            return COMBINING_MARKS_REGEX.replace(normalized, "").trim()
         }
 
         private fun stripQuaiSuffix(raw: String): String {
@@ -51,7 +64,7 @@ class RouteStopsRepository(
         private fun normalizeForStopMatch(raw: String): String {
             val noParen = raw.replace(QUAI_PAREN_SUFFIX_REGEX, "")
             val noDiacritics = normalizeString(noParen)
-            val withoutQuai = noDiacritics.replace(QUAI_WORD_REGEX, " ").replace(Regex("\\s+"), " ").trim()
+            val withoutQuai = noDiacritics.replace(QUAI_WORD_REGEX, " ").replace(WHITESPACE_REGEX, " ").trim()
             val withoutCity = StopSearchMatcher.stripLeadingCommune(
                 withoutQuai,
                 IdelisRepository.getDynamicCommunes()
@@ -60,7 +73,7 @@ class RouteStopsRepository(
                 .replace("f. mitterrand", "mitterrand")
                 .replace("f.mitterrand", "mitterrand")
                 .replace("francois mitterrand", "mitterrand")
-                .replace(Regex("[^a-z0-9]+"), " ")
+                .replace(NON_ALNUM_SPACE_REGEX, " ")
                 .replace(ABBREV_ST_REGEX, "saint")
                 .replace(ABBREV_STE_REGEX, "sainte")
                 .replace(ABBREV_PL_REGEX, "place")
@@ -68,7 +81,7 @@ class RouteStopsRepository(
                 .replace(ABBREV_AV_REGEX, "avenue")
                 .replace(ABBREV_RTE_REGEX, "route")
                 .replace(ABBREV_IMP_REGEX, "impasse")
-                .replace(Regex("\\s+"), " ")
+                .replace(WHITESPACE_REGEX, " ")
                 .trim()
         }
 
@@ -340,6 +353,8 @@ class RouteStopsRepository(
 
         // 5. Correspondances & communes par arrêt
         val servingsByStop = IdelisRepository.globalServingsByStopName
+        val lineAliases = GtfsScheduleIndex.buildLineCodeAliases(cleanLineCode).toSet()
+        val sameLineCache = HashMap<String, Boolean>()
         val estimatedUpcomingMinutes: Map<Int, Int> = if (
             matchedTripSchedule == null &&
             currentIdx >= 0 &&
@@ -350,7 +365,7 @@ class RouteStopsRepository(
                 chronologicalStops = chronologicalStops,
                 currentIdx = currentIdx,
                 currentExpectedMinutes = expectedMinutesOfDay,
-                cleanLineCode = cleanLineCode
+                lineAliases = lineAliases
             )
         } else {
             emptyMap()
@@ -360,15 +375,23 @@ class RouteStopsRepository(
         val itemsInTravelOrder = chronologicalStops.mapIndexed { index, stopName ->
             val canon = IdelisRepository.getCanonicalStopName(stopName)
             val stopServings = servingsByStop[canon.lowercase(Locale.ROOT)]
-            val lineAliases = GtfsScheduleIndex.buildLineCodeAliases(cleanLineCode).toSet()
-            val connections = stopServings
-                ?.map { cleanLineRef(it.lineRef).uppercase(Locale.ROOT) }
-                ?.filter { conn ->
-                    conn.isNotBlank() && GtfsScheduleIndex.buildLineCodeAliases(conn).none { it in lineAliases }
+            val connections = if (stopServings.isNullOrEmpty()) {
+                emptyList()
+            } else {
+                val conns = HashSet<String>(stopServings.size)
+                for (serving in stopServings) {
+                    val conn = cleanLineRef(serving.lineRef).uppercase(Locale.ROOT)
+                    if (conn.isNotBlank()) {
+                        val isCurrentLine = sameLineCache.getOrPut(conn) {
+                            GtfsScheduleIndex.buildLineCodeAliases(conn).any { it in lineAliases }
+                        }
+                        if (!isCurrentLine) {
+                            conns.add(conn)
+                        }
+                    }
                 }
-                ?.distinct()
-                ?.sorted()
-                ?: emptyList()
+                if (conns.isEmpty()) emptyList() else conns.sorted()
+            }
             val commune = stopServings?.firstOrNull { !it.commune.isNullOrBlank() }?.commune
 
             val isCurrent = (index == currentIdx)
@@ -423,7 +446,7 @@ class RouteStopsRepository(
         }
 
         val sanitizedLineName = departure.lineName
-            .replace(Regex("""(?i)\bchronobus\s+(T\d+)\b"""), "Temporis $1")
+            .replace(CHRONOBUS_T_REGEX, "Temporis $1")
             .ifBlank { formattedLineLabel }
 
         return RouteLineDetail(
@@ -508,32 +531,38 @@ class RouteStopsRepository(
         chronologicalStops: List<String>,
         currentIdx: Int,
         currentExpectedMinutes: Int,
-        cleanLineCode: String
+        lineAliases: Set<String>
     ): Map<Int, Int> {
         if (currentIdx !in 0 until chronologicalStops.lastIndex) return emptyMap()
 
-        val cache = IdelisRepository.globalDownloadedStopsCache
-        val lineCoordsByCanon = HashMap<String, Pair<Double, Double>>()
-        val anyCoordsByCanon = HashMap<String, Pair<Double, Double>>()
-        for (s in cache) {
-            if (s.lat == 0.0 || s.lon == 0.0) continue
-            val canonLower = IdelisRepository.getCanonicalStopName(s.stopName).lowercase(Locale.ROOT)
-            anyCoordsByCanon.putIfAbsent(canonLower, s.lat to s.lon)
-            if (matchesLineCode(s.lineRef, cleanLineCode)) {
-                lineCoordsByCanon.putIfAbsent(canonLower, s.lat to s.lon)
+        val servingsByStop = IdelisRepository.globalServingsByStopName
+        val coordsByStopIndex = arrayOfNulls<Pair<Double, Double>>(chronologicalStops.size)
+        val rawLineMatchCache = HashMap<String, Boolean>()
+        for (i in currentIdx..chronologicalStops.lastIndex) {
+            val canonLower = IdelisRepository.getCanonicalStopName(chronologicalStops[i]).lowercase(Locale.ROOT)
+            val servings = servingsByStop[canonLower] ?: continue
+            var fallbackCoords: Pair<Double, Double>? = null
+            for (s in servings) {
+                if (s.lat == 0.0 || s.lon == 0.0) continue
+                if (fallbackCoords == null) fallbackCoords = s.lat to s.lon
+                val isLineMatch = rawLineMatchCache.getOrPut(s.lineRef) {
+                    GtfsScheduleIndex.buildLineCodeAliases(s.lineRef).any { it in lineAliases }
+                }
+                if (isLineMatch) {
+                    coordsByStopIndex[i] = s.lat to s.lon
+                    break
+                }
             }
-        }
-
-        fun coordsFor(stopName: String): Pair<Double, Double>? {
-            val key = IdelisRepository.getCanonicalStopName(stopName).lowercase(Locale.ROOT)
-            return lineCoordsByCanon[key] ?: anyCoordsByCanon[key]
+            if (coordsByStopIndex[i] == null) {
+                coordsByStopIndex[i] = fallbackCoords
+            }
         }
 
         val estimates = HashMap<Int, Int>(chronologicalStops.size - currentIdx)
         var cumMinutes = currentExpectedMinutes.toDouble()
         for (i in (currentIdx + 1)..chronologicalStops.lastIndex) {
-            val prevCoords = coordsFor(chronologicalStops[i - 1])
-            val currCoords = coordsFor(chronologicalStops[i])
+            val prevCoords = coordsByStopIndex[i - 1]
+            val currCoords = coordsByStopIndex[i]
             val stepMinutes = if (prevCoords != null && currCoords != null) {
                 val distMeters = haversineMeters(prevCoords.first, prevCoords.second, currCoords.first, currCoords.second)
                 if (distMeters in 40.0..15000.0) {
@@ -576,7 +605,8 @@ class RouteStopsRepository(
 
         compatibleDirections.forEachIndexed { dirRank, dir ->
             if (dir.scheduledTrips.isEmpty()) return@forEachIndexed
-            val stopIndexByPattern = HashMap<Int, Int>()
+            val stopIndexByPattern = HashMap<Int, Int>(dir.stopPatterns.size)
+            val termScoreByPattern = HashMap<Int, Int>(dir.stopPatterns.size)
 
             for (trip in dir.scheduledTrips) {
                 val pattern = dir.stopPatterns.getOrNull(trip.patternIndex) ?: continue
@@ -593,7 +623,9 @@ class RouteStopsRepository(
                 if (diff > 720) diff = 1440 - diff
 
                 val notAtTerminus = stopIdx < pattern.lastIndex
-                val termScore = pattern.lastOrNull()?.let { directionMatchScore(targetDirection, it) } ?: 0
+                val termScore = termScoreByPattern.getOrPut(trip.patternIndex) {
+                    pattern.lastOrNull()?.let { directionMatchScore(targetDirection, it) } ?: 0
+                }
 
                 if (diff <= maxAllowedDiff) {
                     val isBetter = when {

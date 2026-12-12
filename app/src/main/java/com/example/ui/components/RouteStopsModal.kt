@@ -7,22 +7,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,13 +93,24 @@ fun RouteStopsModal(
     onRetryLoadStops: (() -> Unit)? = null,
     onDismissRequest: () -> Unit,
     isDarkTheme: Boolean = false,
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onDismissRequest)
+    BackHandler(enabled = isVisible, onBack = onDismissRequest)
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(
+        routeDetail.lineCode,
+        routeDetail.selectedDirection,
+        routeDetail.aimedTimeFormatted,
+        routeDetail.expectedTimeFormatted
+    ) {
+        searchQuery = ""
+        isSearchExpanded = false
+    }
 
     val bgColor = if (isDarkTheme) TransitDarkBg else SketchWhite
     val cardSurfaceColor = if (isDarkTheme) Color(0xFF172030) else Color(0xFFF6F8FB)
@@ -129,22 +135,32 @@ fun RouteStopsModal(
         }
     }
 
-    val filteredStops = remember(routeDetail.stops, searchQuery) {
+    val normalizedStopKeys = remember(routeDetail.stops) {
+        routeDetail.stops.map { normalizeQuery(it.stopName) to normalizeQuery(it.canonicalName) }
+    }
+
+    val filteredStops = remember(routeDetail.stops, normalizedStopKeys, searchQuery) {
         if (searchQuery.isBlank()) {
             routeDetail.stops
         } else {
             val q = normalizeQuery(searchQuery)
-            routeDetail.stops.filter {
-                normalizeQuery(it.stopName).contains(q) ||
-                    normalizeQuery(it.canonicalName).contains(q)
+            if (q.isEmpty()) {
+                routeDetail.stops
+            } else {
+                routeDetail.stops.filterIndexed { index, _ ->
+                    val keys = normalizedStopKeys.getOrNull(index)
+                    keys != null && (keys.first.contains(q) || keys.second.contains(q))
+                }
             }
         }
     }
 
-    LaunchedEffect(routeDetail.selectedDirection, routeDetail.totalStopsCount) {
-        val currentIndex = filteredStops.indexOfFirst { it.isCurrentStop }
-        if (currentIndex > 1) {
-            listState.animateScrollToItem(maxOf(0, currentIndex - 1))
+    LaunchedEffect(routeDetail.lineCode, routeDetail.selectedDirection, routeDetail.totalStopsCount) {
+        if (searchQuery.isBlank() && filteredStops.isNotEmpty()) {
+            val currentIndex = filteredStops.indexOfFirst { it.isCurrentStop }
+            if (currentIndex > 1 && currentIndex in filteredStops.indices) {
+                listState.scrollToItem(maxOf(0, currentIndex - 1))
+            }
         }
     }
 
@@ -685,16 +701,26 @@ fun RouteStopsModal(
     }
 }
 
+private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+
 private fun normalizeQuery(raw: String): String {
-    val noDiacritics = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
-    return Regex("\\p{InCombiningDiacriticalMarks}+").replace(noDiacritics, "").trim()
+    val lower = raw.lowercase()
+    var hasNonAscii = false
+    for (i in lower.indices) {
+        if (lower[i].code >= 128) {
+            hasNonAscii = true
+            break
+        }
+    }
+    if (!hasNonAscii) return lower.trim()
+    val noDiacritics = Normalizer.normalize(lower, Normalizer.Form.NFD)
+    return COMBINING_MARKS_REGEX.replace(noDiacritics, "").trim()
 }
 
 /**
- * Ligne d'arrêt épurée avec tracé vertical continu (Canvas + IntrinsicSize.Min),
- * sans numéro d'arrêt ni correspondances, et mise en valeur nette du dernier arrêt.
+ * Ligne d'arrêt épurée avec tracé vertical continu dessiné en arrière-plan (sans IntrinsicSize ni Canvas imbriqué)
+ * et mise en valeur nette du dernier arrêt.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RouteStopTimelineRow(
     item: RouteStopItem,
@@ -745,35 +771,9 @@ private fun RouteStopTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .defaultMinSize(minHeight = 52.dp)
-            .padding(vertical = if (isKeyStop) 3.dp else 0.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(rowContainerColor)
-            .then(
-                if (rowBorderColor != null) {
-                    Modifier.border(1.dp, rowBorderColor, RoundedCornerShape(12.dp))
-                } else {
-                    Modifier
-                }
-            )
-            .clickable(
-                onClick = onStopClick,
-                onClickLabel = "Voir les prochains passages à ${item.stopName}"
-            )
-            .padding(end = 12.dp)
-            .testTag("stop_item_${item.sequenceIndex}"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Colonne gauche : tracé continu adaptatif
-        Box(
-            modifier = Modifier
-                .width(44.dp)
-                .fillMaxHeight(),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val centerX = size.width / 2f
+            .defaultMinSize(minHeight = 54.dp)
+            .drawBehind {
+                val centerX = 22.dp.toPx()
                 val centerY = size.height / 2f
                 val strokePx = 4.dp.toPx()
 
@@ -796,7 +796,29 @@ private fun RouteStopTimelineRow(
                     )
                 }
             }
-
+            .padding(vertical = if (isKeyStop) 3.dp else 0.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(rowContainerColor)
+            .then(
+                if (rowBorderColor != null) {
+                    Modifier.border(1.dp, rowBorderColor, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(
+                onClick = onStopClick,
+                onClickLabel = "Voir les prochains passages à ${item.stopName}"
+            )
+            .padding(end = 12.dp)
+            .testTag("stop_item_${item.sequenceIndex}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Colonne gauche : pastille centrée sur l'axe vertical (x = 22.dp)
+        Box(
+            modifier = Modifier.width(44.dp),
+            contentAlignment = Alignment.Center
+        ) {
             when {
                 item.isCurrentStop -> {
                     Box(
@@ -883,10 +905,10 @@ private fun RouteStopTimelineRow(
                 .padding(vertical = if (isKeyStop) 10.dp else 9.dp)
         ) {
             if (item.isTerminus || item.isStart || item.isCurrentStop) {
-                FlowRow(
+                Row(
                     modifier = Modifier.padding(bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (item.isTerminus) {
                         Surface(
@@ -899,6 +921,8 @@ private fun RouteStopTimelineRow(
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.5.sp,
                                 color = if (isDarkTheme) Color.White else textPrimaryColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -913,6 +937,8 @@ private fun RouteStopTimelineRow(
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.5.sp,
                                 color = if (isDarkTheme) Color(0xFF93C5FD) else Color(0xFF1565C0),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -939,7 +965,9 @@ private fun RouteStopTimelineRow(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black,
                                     letterSpacing = 0.4.sp,
-                                    color = if (isDarkTheme) Color.White else textPrimaryColor
+                                    color = if (isDarkTheme) Color.White else textPrimaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
