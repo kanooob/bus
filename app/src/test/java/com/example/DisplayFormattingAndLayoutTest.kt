@@ -7,6 +7,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DepartureComparison
 import com.example.data.model.DepartureStatus
@@ -14,7 +15,9 @@ import com.example.data.repository.IdelisRepository
 import com.example.ui.components.IdelisDepartureRow
 import com.example.ui.components.IdelisDisplayFormatter
 import com.example.ui.components.IdelisSketchTopBar
+import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.WelcomeDownloadState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -130,9 +133,9 @@ class DisplayFormattingAndLayoutTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Fébus").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Ligne T2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ligne T2 • Quai D").assertIsDisplayed()
         composeTestRule.onNodeWithText("Pau Cité Multimédia").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Pau Stades du Hameau (Quai D)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pau Stades du Hameau").assertIsDisplayed()
         composeTestRule.onNodeWithText("Imminent").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dans 2min").assertIsDisplayed()
 
@@ -167,5 +170,36 @@ class DisplayFormattingAndLayoutTest {
         assertTrue((infoBounds.bottom - infoBounds.top).value >= 48f)
         assertTrue((settingsBounds.right - settingsBounds.left).value >= 48f)
         assertTrue((settingsBounds.bottom - settingsBounds.top).value >= 48f)
+    }
+
+    @Test
+    fun `WelcomeScreen displays notification card and requests permission on first launch`() {
+        var permissionAskedCount = 0
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                WelcomeScreen(
+                    welcomeState = WelcomeDownloadState(
+                        isRunning = true,
+                        isCompleted = false,
+                        progress = 0.5f,
+                        currentStepText = "Téléchargement..."
+                    ),
+                    onContinue = {},
+                    onSkip = {},
+                    onRetry = {},
+                    hasAskedNotificationPermission = false,
+                    onNotificationPermissionAsked = { permissionAskedCount++ }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("welcome_notifications_card")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("welcome_notifications_allow_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+        assertTrue("Expected welcome screen to request notification permission automatically", permissionAskedCount >= 1)
     }
 }

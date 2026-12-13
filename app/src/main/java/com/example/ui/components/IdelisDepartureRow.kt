@@ -143,13 +143,30 @@ fun IdelisDepartureRow(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            // 2. Colonne centrale flexible (Modifier.weight(1f)) : ligne en haut, destination + quai sur 1 ligne
+            // 2. Colonne centrale flexible (Modifier.weight(1f)) : ligne (+ " • Quai X") en haut, destination seule en bas
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.Center
             ) {
+                val lineTitleText = remember(lineLabel, destinationParts.quai, lineNameColor, quaiColor) {
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(lineLabel)
+                        if (destinationParts.quai != null) {
+                            pushStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = quaiColor,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                            append(" • ${destinationParts.quai}")
+                            pop()
+                        }
+                    }
+                }
+
                 Text(
-                    text = lineLabel,
+                    text = lineTitleText,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 16.sp,
                         lineHeight = 20.sp,
@@ -166,26 +183,8 @@ fun IdelisDepartureRow(
 
                 Spacer(modifier = Modifier.height(3.dp))
 
-                val destinationText = remember(destinationParts, destinationColor, quaiColor) {
-                    androidx.compose.ui.text.buildAnnotatedString {
-                        append(destinationParts.destination)
-                        if (destinationParts.quai != null) {
-                            append(" ")
-                            pushStyle(
-                                androidx.compose.ui.text.SpanStyle(
-                                    color = quaiColor,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            )
-                            append("(${destinationParts.quai})")
-                            pop()
-                        }
-                    }
-                }
-
                 Text(
-                    text = destinationText,
+                    text = destinationParts.destination,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.sp,
                         lineHeight = 18.sp,

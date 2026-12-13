@@ -22,4 +22,8 @@
     <string name="welcome_continue_button">Voir les prochains bus</string>
     <string name="welcome_skip_button">Continuer sans attendre</string>
     <string name="welcome_retry_button">Réessayer</string>
+    <string name="welcome_notifications_title">Notifications info trafic</string>
+    <string name="welcome_notifications_desc">Recevez une alerte en cas de perturbation sur le réseau ou de mise à jour disponible.</string>
+    <string name="welcome_notifications_allow">Autoriser</string>
+    <string name="welcome_notifications_enabled">Activées</string>
 </resources>

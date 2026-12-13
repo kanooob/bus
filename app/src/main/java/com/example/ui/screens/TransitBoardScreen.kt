@@ -146,6 +146,8 @@ fun TransitBoardScreen(
             onContinue = { viewModel.completeWelcomeScreen() },
             onSkip = { viewModel.completeWelcomeScreen() },
             onRetry = { viewModel.retryWelcomeDownload() },
+            hasAskedNotificationPermission = viewModel.hasAskedNotificationPermission(),
+            onNotificationPermissionAsked = { viewModel.markNotificationPermissionAsked() },
             modifier = modifier
         )
         return
