@@ -95,6 +95,8 @@ import com.example.ui.components.IdelisSketchTopBar
 import com.example.ui.components.SettingsModal
 import com.example.ui.components.StopPickerModal
 import com.example.ui.components.TrafficInfoModal
+import com.example.ui.recap.DecemberRecapBanner
+import com.example.ui.recap.YearlyRecapStoriesScreen
 import com.example.ui.theme.SketchRed
 import com.example.ui.viewmodel.TransitBoardViewModel
 import java.io.File
@@ -271,6 +273,22 @@ fun TransitBoardScreen(
                 )
             }
 
+            // Carte d'accès rapide au Récap annuel en décembre
+            AnimatedVisibility(
+                visible = uiState.isDecemberRecapBannerVisible,
+                enter = slideInVertically(tween(240)) { -it / 2 } + fadeIn(tween(220)),
+                exit = slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(180))
+            ) {
+                DecemberRecapBanner(
+                    year = uiState.currentYear,
+                    openingsCount = uiState.currentYearOpeningsCount,
+                    favoriteLine = uiState.currentYearFavoriteLine,
+                    isDarkTheme = effectiveDarkTheme,
+                    onOpenRecap = { viewModel.openYearlyRecap(uiState.currentYear) },
+                    onDismiss = { viewModel.dismissDecemberRecapBanner() }
+                )
+            }
+
             // 2. Liste épurée des passages prochains avec support du geste "Tirer de haut en bas pour actualiser" (Pull to refresh)
             // L'actualisation automatique périodique reste discrète (isManualRefreshing = false : pas de flèche ronde).
             PullToRefreshBox(
@@ -407,7 +425,7 @@ fun TransitBoardScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Aucun passage en temps réel pour cet arrêt".uppercase(Locale.FRANCE),
+                                text = "Aucun prochain passage pour cet arrêt".uppercase(Locale.FRANCE),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     color = contentTextColor
@@ -416,7 +434,11 @@ fun TransitBoardScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Glissez de haut en bas pour actualiser ou sélectionnez un autre arrêt",
+                                text = uiState.statusMessage.takeIf {
+                                    it.isNotBlank() &&
+                                        !it.contains("Chargement", ignoreCase = true) &&
+                                        !it.contains("Aucun prochain passage", ignoreCase = true)
+                                } ?: "Le site idelis.fr ne signale aucun bus en approche actuellement. Glissez vers le bas pour vérifier.",
                                 style = MaterialTheme.typography.bodySmall.copy(color = Color.Gray),
                                 textAlign = TextAlign.Center
                             )
@@ -627,8 +649,35 @@ fun TransitBoardScreen(
                 isLoadingCurrentVersionNotes = uiState.isLoadingCurrentVersionNotes,
                 currentVersionNotesError = uiState.currentVersionNotesError,
                 onRefreshCurrentVersionNotes = { viewModel.loadCurrentVersionReleaseNotes(forceRefresh = true) },
+                availableRecapYears = uiState.availableRecapYears,
+                onOpenYearlyRecap = { year -> viewModel.openYearlyRecap(year) },
                 onDismissRequest = { isSettingsOpen = false }
             )
+        }
+
+        // Écran plein écran façon "Stories" pour le Récap de l'année
+        val activeRecap = uiState.activeRecapPresentation
+        var lastRecap by remember { mutableStateOf(activeRecap) }
+        if (activeRecap != null) {
+            lastRecap = activeRecap
+        }
+        LaunchedEffect(activeRecap == null) {
+            if (activeRecap == null) {
+                kotlinx.coroutines.delay(240L)
+                lastRecap = null
+            }
+        }
+        AnimatedVisibility(
+            visible = activeRecap != null,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(200))
+        ) {
+            lastRecap?.let { presentation ->
+                YearlyRecapStoriesScreen(
+                    presentation = presentation,
+                    onDismiss = { viewModel.closeYearlyRecap() }
+                )
+            }
         }
     }
 }
@@ -761,9 +810,9 @@ private fun TheoreticalForecastBanner(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = if (!errorMessage.isNullOrBlank()) {
-                "Temps réel Idelis indisponible ($errorMessage). Les horaires affichés sont des prévisions théoriques."
+                "Site idelis.fr indisponible ou trop lent ($errorMessage). Les horaires affichés sont des prévisions théoriques."
             } else {
-                "Aucun bus en temps réel disponible actuellement. Les horaires affichés sont des prévisions théoriques."
+                "Site idelis.fr inaccessible ou trop lent à répondre. Les horaires affichés sont des prévisions théoriques."
             },
             color = bodyColor,
             style = MaterialTheme.typography.bodySmall

@@ -12,19 +12,26 @@ import com.example.data.model.NotServedEntry
 import com.example.data.remote.NetworkErrorHelper.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.text.Normalizer
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Service HTTP et parseur HTML Jsoup pour interagir directement avec l'endpoint Idelis :
@@ -38,8 +45,8 @@ import java.util.concurrent.TimeUnit
 class IdelisWebScraperService(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(5, 2, TimeUnit.MINUTES))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build(),
     var customBaseUrl: String? = null,
@@ -53,24 +60,61 @@ class IdelisWebScraperService(
         }
     }
 
+    private suspend fun executePostSingle(request: Request): String =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation {
+                try {
+                    call.cancel()
+                } catch (_: Exception) {
+                }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            if (!res.isSuccessful) {
+                                if (cont.isActive) {
+                                    cont.resumeWithException(HttpStatusException(res.code, res.message))
+                                }
+                            } else {
+                                val body = res.body?.string().orEmpty()
+                                if (cont.isActive) {
+                                    cont.resume(body)
+                                }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+
     private suspend fun executePostHtmlWithRetry(request: Request): String {
         var lastError: IOException? = null
         for (attempt in 0..1) {
             try {
-                return client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw HttpStatusException(response.code, response.message)
-                    }
-                    response.body?.string().orEmpty()
-                }
+                return executePostSingle(request)
             } catch (e: HttpStatusException) {
                 throw e
             } catch (e: IOException) {
+                e.rethrowIfCancellation()
                 lastError = e
                 evictStaleConnections()
-                if (attempt == 0) {
-                    delay(150L)
+                // Ne pas retenter si la requête a déjà expiré (site trop lent)
+                if (e is InterruptedIOException || attempt > 0) {
+                    break
                 }
+                delay(150L)
             }
         }
         throw lastError ?: IOException("Erreur réseau inconnue")

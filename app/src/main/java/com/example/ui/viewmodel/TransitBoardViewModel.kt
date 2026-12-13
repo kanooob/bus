@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.local.PreferencesManager
+import com.example.data.local.YearlyRecapManager
 import com.example.data.model.AppUpdateCheckFrequency
 import com.example.data.model.BusVehicle
 import com.example.data.model.DepartureComparison
@@ -15,6 +16,7 @@ import com.example.data.model.InAppRefreshFrequency
 import com.example.data.model.NotServedEntry
 import com.example.data.model.ParkAndRide
 import com.example.data.model.PrimaryColorMode
+import com.example.data.model.RankedLineStat
 import com.example.data.model.RouteLineDetail
 import com.example.data.model.ThemeMode
 import com.example.data.model.TrafficAlert
@@ -22,6 +24,8 @@ import com.example.data.model.TrafficRefreshFrequency
 import com.example.data.model.UpdateNetworkMode
 import com.example.data.model.WidgetLocationFrequency
 import com.example.data.model.WidgetRefreshFrequency
+import com.example.data.model.YearlyRecapIndexItem
+import com.example.data.model.YearlyRecapPresentation
 import com.example.data.remote.AppUpdateNotifier
 import com.example.data.remote.AppUpdateState
 import com.example.data.remote.GitHubReleaseInfo
@@ -164,12 +168,20 @@ data class TransitBoardUiState(
     // Contenu / notes de version de la version actuelle
     val currentVersionRelease: GitHubReleaseInfo? = null,
     val isLoadingCurrentVersionNotes: Boolean = false,
-    val currentVersionNotesError: String? = null
+    val currentVersionNotesError: String? = null,
+    // Récap de l'année façon Spotify Wrapped (100 % local)
+    val currentYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+    val isDecemberRecapBannerVisible: Boolean = false,
+    val currentYearOpeningsCount: Int = 0,
+    val currentYearFavoriteLine: RankedLineStat? = null,
+    val availableRecapYears: List<YearlyRecapIndexItem> = emptyList(),
+    val activeRecapPresentation: YearlyRecapPresentation? = null
 )
 
 class TransitBoardViewModel(
     private val repository: IdelisRepository,
-    private val preferencesManager: PreferencesManager? = null
+    private val preferencesManager: PreferencesManager? = null,
+    private val yearlyRecapManager: YearlyRecapManager? = repository.appContext?.let { YearlyRecapManager(it) }
 ) : ViewModel() {
 
     private val initialShowWelcome: Boolean =
@@ -285,9 +297,15 @@ class TransitBoardViewModel(
 
     private val stopUiCache = ConcurrentHashMap<String, Pair<Long, DeparturesResult>>()
 
+    @Volatile
+    private var sessionOpenRecorded: Boolean = false
+
+    private val hiddenDecemberRecapYears = ConcurrentHashMap.newKeySet<Int>()
+
     companion object {
         private const val STOP_UI_CACHE_TTL_MS = 90_000L
         private const val FOREGROUND_REFRESH_MIN_BG_MS = 2_000L
+        private const val RECAP_NEW_OPENING_MIN_BG_MS = 5 * 60_000L
     }
 
     init {
@@ -297,6 +315,12 @@ class TransitBoardViewModel(
         startTrafficRefreshJob()
         viewModelScope.launch(Dispatchers.IO) {
             syncTrafficBackgroundSchedule()
+        }
+        if (!initialShowWelcome) {
+            sessionOpenRecorded = true
+            recordAppOpenOffMain(initialStopOnLaunch)
+        } else {
+            refreshRecapSummaryOffMain()
         }
 
         if (initialShowWelcome) {
@@ -584,6 +608,10 @@ class TransitBoardViewModel(
     fun completeWelcomeScreen() {
         preferencesManager?.setWelcomeCompleted(true)
         _uiState.update { it.copy(showWelcomeScreen = false) }
+        if (!sessionOpenRecorded) {
+            sessionOpenRecorded = true
+            recordAppOpenOffMain(_uiState.value.selectedStop)
+        }
         val state = _uiState.value
         if (state.selectedStop != null &&
             state.departures.isEmpty() &&
@@ -1084,12 +1112,17 @@ class TransitBoardViewModel(
     }
 
     fun exportBackupJson(): String {
-        return preferencesManager?.exportBackupJson() ?: "{}"
+        val recapObj = yearlyRecapManager?.exportBackupJsonObject()
+        return preferencesManager?.exportBackupJson(yearlyRecapJson = recapObj) ?: "{}"
     }
 
     fun importBackupJson(json: String) {
         val pm = preferencesManager ?: return
-        val result = pm.importBackupJson(json)
+        var restoredRecap = false
+        val result = pm.importBackupJson(json) { recapObj ->
+            restoredRecap = yearlyRecapManager?.importBackupJsonObject(recapObj) == true
+            restoredRecap
+        }
         if (result.isSuccess) {
             val count = result.getOrDefault(0)
             val theme = pm.getThemeMode()
@@ -1116,6 +1149,15 @@ class TransitBoardViewModel(
             repository.siriService.customEndpoint = siriUrl
 
             remainingRefreshSeconds = inAppFreq.intervalSeconds
+            hiddenDecemberRecapYears.clear()
+            pm.getHiddenDecemberRecapYears().forEach { yearStr ->
+                yearStr.toIntOrNull()?.let { hiddenDecemberRecapYears.add(it) }
+            }
+            val message = if (restoredRecap) {
+                "Sauvegarde restaurée ($count favori(s), paramètres et récaps appliqués)"
+            } else {
+                "Sauvegarde restaurée ($count favori(s), paramètres appliqués)"
+            }
             _uiState.update {
                 it.copy(
                     themeMode = theme,
@@ -1142,10 +1184,11 @@ class TransitBoardViewModel(
                     favoriteStopIds = favs,
                     recentStopIds = pm.getRecentStopIds(),
                     usageStatsEnabled = pm.isUsageStatsEnabled(),
-                    backupRestoreMessage = "Sauvegarde restaurée ($count favori(s), paramètres appliqués)",
+                    backupRestoreMessage = message,
                     isBackupError = false
                 )
             }
+            refreshRecapSummaryOffMain()
             startAutoRefreshTicker()
             startPeriodicSyncJob()
             startTrafficRefreshJob()
@@ -1257,6 +1300,7 @@ class TransitBoardViewModel(
         viewModelScope.launch {
             repository.ensureStopSaved(stop)
         }
+        recordStopSelectedOffMain(stop)
         initialDeparturesRequested = true
         refreshDepartures(isManual = false, forceRefresh = true)
     }
@@ -1680,6 +1724,7 @@ class TransitBoardViewModel(
                 selectedRouteDetail = buildSkeletonRouteDetail(departure)
             )
         }
+        recordLineInteractionOffMain(departure)
 
         routeDetailLoadJob = viewModelScope.launch {
             var lastFetchError: Throwable? = null
@@ -1840,6 +1885,11 @@ class TransitBoardViewModel(
         if (usageStatsPingJob?.isActive != true) {
             sendDailyUsageStatsPingOnLaunch()
         }
+        if (!_uiState.value.showWelcomeScreen && bgDurationMs >= RECAP_NEW_OPENING_MIN_BG_MS) {
+            recordAppOpenOffMain(state.selectedStop)
+        } else {
+            refreshRecapSummaryOffMain()
+        }
     }
 
     fun dismissDeparturesError() {
@@ -1988,6 +2038,9 @@ class TransitBoardViewModel(
                 val gtfsStillPending = com.example.data.remote.GtfsScheduleIndex.current == null &&
                     _uiState.value.selectedRouteDetail?.isLoadingStops == true
                 refreshOpenRouteDetailOffMain(stillLoading = gtfsStillPending)
+                if (result.departures.isNotEmpty()) {
+                    recordDeparturesObservedOffMain(stop, result.departures)
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 if (_uiState.value.selectedStop?.stopId != stop.stopId) {
@@ -2527,6 +2580,112 @@ class TransitBoardViewModel(
                 }
             }
         }
+    }
+
+    private fun recordAppOpenOffMain(stop: GtfsStop?) {
+        val manager = yearlyRecapManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.recordAppOpen(stop)
+            updateRecapSummaryState(manager)
+        }
+    }
+
+    private fun recordStopSelectedOffMain(stop: GtfsStop) {
+        val manager = yearlyRecapManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.recordStopSelected(stop)
+            updateRecapSummaryState(manager)
+        }
+    }
+
+    private fun recordLineInteractionOffMain(departure: DepartureComparison) {
+        val manager = yearlyRecapManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.recordLineInteraction(departure)
+            updateRecapSummaryState(manager)
+        }
+    }
+
+    private fun recordDeparturesObservedOffMain(stop: GtfsStop, departures: List<DepartureComparison>) {
+        val manager = yearlyRecapManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.recordDeparturesObserved(stop, departures)
+            updateRecapSummaryState(manager)
+        }
+    }
+
+    private fun refreshRecapSummaryOffMain() {
+        val manager = yearlyRecapManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.compactElapsedYearsIfNeeded()
+            updateRecapSummaryState(manager)
+        }
+    }
+
+    private fun isDecemberBannerHidden(year: Int): Boolean {
+        return hiddenDecemberRecapYears.contains(year) ||
+            preferencesManager?.isDecemberRecapBannerHiddenForYear(year) == true
+    }
+
+    private fun markDecemberBannerHidden(year: Int) {
+        hiddenDecemberRecapYears.add(year)
+        preferencesManager?.markDecemberRecapBannerHiddenForYear(year)
+    }
+
+    private fun updateRecapSummaryState(manager: YearlyRecapManager) {
+        val currentYear = manager.getCurrentYear()
+        val years = manager.getAvailableRecapYears()
+        val currentEntry = years.firstOrNull { it.year == currentYear }
+        val showBanner = manager.isDecember() && !isDecemberBannerHidden(currentYear) && !_uiState.value.showWelcomeScreen
+        _uiState.update { state ->
+            state.copy(
+                currentYear = currentYear,
+                isDecemberRecapBannerVisible = showBanner,
+                currentYearOpeningsCount = currentEntry?.totalOpenings ?: state.currentYearOpeningsCount,
+                currentYearFavoriteLine = currentEntry?.favoriteLine ?: state.currentYearFavoriteLine,
+                availableRecapYears = years
+            )
+        }
+    }
+
+    fun openYearlyRecap(year: Int = _uiState.value.currentYear) {
+        markDecemberBannerHidden(year)
+        val manager = yearlyRecapManager
+        if (manager == null) {
+            if (year == _uiState.value.currentYear) {
+                _uiState.update { it.copy(isDecemberRecapBannerVisible = false) }
+            }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val presentation = manager.getOrGenerateRecap(year)
+            val years = manager.getAvailableRecapYears()
+            val currentYear = manager.getCurrentYear()
+            val currentEntry = years.firstOrNull { it.year == currentYear }
+            val showBanner = manager.isDecember() &&
+                !isDecemberBannerHidden(currentYear) &&
+                !_uiState.value.showWelcomeScreen
+            _uiState.update { state ->
+                state.copy(
+                    currentYear = currentYear,
+                    isDecemberRecapBannerVisible = showBanner,
+                    currentYearOpeningsCount = currentEntry?.totalOpenings ?: state.currentYearOpeningsCount,
+                    currentYearFavoriteLine = currentEntry?.favoriteLine ?: state.currentYearFavoriteLine,
+                    availableRecapYears = years,
+                    activeRecapPresentation = presentation
+                )
+            }
+        }
+    }
+
+    fun closeYearlyRecap() {
+        _uiState.update { it.copy(activeRecapPresentation = null) }
+    }
+
+    fun dismissDecemberRecapBanner() {
+        val currentYear = _uiState.value.currentYear
+        markDecemberBannerHidden(currentYear)
+        _uiState.update { it.copy(isDecemberRecapBannerVisible = false) }
     }
 
     override fun onCleared() {

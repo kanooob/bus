@@ -116,6 +116,10 @@ class IdelisRepository(
     private val migratedPoleOverrides = ConcurrentHashMap<String, String>()
     private val reResolveCooldowns = ConcurrentHashMap<String, Long>()
 
+    internal var webMonitoringTimeoutMs: Long = 6_000L
+    internal var siriFallbackTimeoutMs: Long = 3_000L
+    internal var reResolveTimeoutMs: Long = 3_500L
+
     @Volatile
     private var lastIconsAttemptFailedAtMs: Long = 0L
     @Volatile
@@ -202,7 +206,7 @@ class IdelisRepository(
             if (candidates.isNotEmpty()) {
                 val best = StopSearchMatcher.selectMostSimilarWebStop(rawStopName, candidates)
                 if (best != null) {
-                    Log.d(TAG, "Arrêt '$rawStopName' résolu via requête '$query' -> '${best.name}' (pole='${best.pole}')")
+                    runCatching { Log.d(TAG, "Arrêt '$rawStopName' résolu via requête '$query' -> '${best.name}' (pole='${best.pole}')") }
                     return best
                 }
             }
@@ -1458,13 +1462,16 @@ class IdelisRepository(
         poleName: String,
         requestorRef: String
     ): DeparturesResult = coroutineScope {
-        // 1. Lancer IMMÉDIATEMENT la requête prochains bus + l'hydratation disque locale si nécessaire
+        // 1. Lancer IMMÉDIATEMENT la requête prochains bus (avec délai max pour éviter les blocages) + l'hydratation disque
+        val webStartMs = System.currentTimeMillis()
         val webDeferred = async {
-            try {
-                webScraperService.getStopMonitoring(poleName)
-            } catch (e: Exception) {
-                e.rethrowIfCancellation()
-                Result.failure(e)
+            withTimeoutOrNull(webMonitoringTimeoutMs) {
+                try {
+                    webScraperService.getStopMonitoring(poleName)
+                } catch (e: Exception) {
+                    e.rethrowIfCancellation()
+                    Result.failure(e)
+                }
             }
         }
         val needMetaHydrate = globalLineIconsMap.isEmpty() || globalOfficialRoutesMap.isEmpty()
@@ -1481,7 +1488,12 @@ class IdelisRepository(
             }
         } else null
 
-        val webResult = webDeferred.await()
+        val rawWebResult = webDeferred.await()
+        val webElapsedMs = System.currentTimeMillis() - webStartMs
+        val webTimedOut = rawWebResult == null
+        val webResult: Result<IdelisWebMonitoringResult> = rawWebResult ?: Result.failure(
+            java.net.SocketTimeoutException("Le site idelis.fr met trop de temps à répondre")
+        )
         metaHydrateDeferred?.await()
 
         // Si le dictionnaire d'icônes officielles n'était pas encore en RAM, laisser une courte fenêtre
@@ -1498,13 +1510,17 @@ class IdelisRepository(
             repoIoScope.async { hydrateScheduleAndStopsFromDiskIfNeeded() }
         } else null
 
-        val (theoreticalDepartures, theoFromRealGtfs) = buildTheoreticalDeparturesWithSource(stop, stopId)
+        val realGtfsDepartures = GtfsScheduleIndex.getDeparturesForStop(
+            stopName = stop?.stopName ?: "Pôle Bosquet",
+            poleName = stop?.parentStation ?: poleName
+        )
+        val theoFromRealGtfs = realGtfsDepartures.isNotEmpty()
 
         var effectivePole = poleName
         var effectiveMonitoring: IdelisWebMonitoringResult? = if (webResult.isSuccess) webResult.getOrNull() else null
         var effectiveWebError: Throwable? = webResult.exceptionOrNull()
 
-        val shouldTryReResolve = when {
+        val shouldTryReResolve = !webTimedOut && webElapsedMs < reResolveTimeoutMs && when {
             effectiveWebError is HttpStatusException && (effectiveWebError.code == 400 || effectiveWebError.code == 404) -> true
             effectiveWebError is InvalidServerResponseException -> true
             effectiveMonitoring != null &&
@@ -1515,11 +1531,13 @@ class IdelisRepository(
         }
 
         if (shouldTryReResolve) {
-            val healed = tryReResolveStopAndPole(
-                stopId = stopId,
-                stop = stop,
-                oldPole = poleName
-            )
+            val healed = withTimeoutOrNull(reResolveTimeoutMs) {
+                tryReResolveStopAndPole(
+                    stopId = stopId,
+                    stop = stop,
+                    oldPole = poleName
+                )
+            }
             if (healed != null) {
                 effectivePole = healed.first
                 effectiveMonitoring = healed.second
@@ -1539,7 +1557,7 @@ class IdelisRepository(
             val comparisons = if (cleanWebDeps.isNotEmpty()) {
                 compareWebDeparturesWithTheoretical(
                     webDepartures = cleanWebDeps,
-                    theoreticalDepartures = theoreticalDepartures,
+                    theoreticalDepartures = realGtfsDepartures,
                     stop = stop,
                     poleName = effectivePole,
                     isFromRealGtfs = theoFromRealGtfs
@@ -1555,7 +1573,7 @@ class IdelisRepository(
             }
 
             if (monitoring.isStopNotServed) {
-                Log.d(TAG, "Arrêt '$effectivePole' signalé non desservi (${comparisons.size} autres passages valides)")
+                runCatching { Log.d(TAG, "Arrêt '$effectivePole' signalé non desservi (${comparisons.size} autres passages valides)") }
                 val enrichedNotServed = reenrichNotServedEntriesWithCurrentCaches(monitoring.notServedEntries)
                 return@coroutineScope DeparturesResult(
                     departures = comparisons,
@@ -1569,7 +1587,7 @@ class IdelisRepository(
             }
 
             if (comparisons.isNotEmpty()) {
-                Log.d(TAG, "Flux idelis.fr direct actif pour '$effectivePole': ${comparisons.size} passages temps réel")
+                runCatching { Log.d(TAG, "Flux idelis.fr direct actif pour '$effectivePole': ${comparisons.size} passages temps réel") }
                 return@coroutineScope DeparturesResult(
                     departures = comparisons,
                     isOfflineFallback = false,
@@ -1578,42 +1596,35 @@ class IdelisRepository(
                 )
             }
 
-            // HTTP 200 idelis.fr déjà reçu sans aucun bus temps réel :
-            // basculer sur les horaires théoriques (prévisions) sans interroger SIRI SOAP.
-            val fallbackDepartures = buildEffectiveTheoreticalFallback(
-                stop = stop,
-                stopId = stopId,
-                heavyHydrateDeferred = heavyHydrateDeferred,
-                initialTheoretical = theoreticalDepartures,
-                cleanWebDeps = cleanWebDeps,
-                poleName = effectivePole
-            )
+            // Le site idelis.fr a répondu normalement et ne signale aucun bus en approche :
+            // ne pas afficher d'horaires théoriques fantômes qui ne passeront pas.
+            runCatching { Log.d(TAG, "Flux idelis.fr valide pour '$effectivePole' mais aucun bus en approche") }
             return@coroutineScope DeparturesResult(
-                departures = fallbackDepartures,
+                departures = emptyList(),
                 isOfflineFallback = false,
                 isSimulation = false,
-                statusMessage = if (fallbackDepartures.isNotEmpty()) {
-                    "Prévisions théoriques • aucun bus en temps réel actuellement"
-                } else {
-                    monitoring.alertMessage
-                        ?: "Aucun passage en temps réel retourné par le réseau pour cet arrêt"
-                },
-                isTheoreticalFallback = fallbackDepartures.isNotEmpty()
+                statusMessage = monitoring.alertMessage
+                    ?: "Aucun prochain passage sur idelis.fr pour le moment",
+                isTheoreticalFallback = false
             )
         } else {
-            Log.w(TAG, "Erreur lors de l'appel direct idelis.fr pour '$poleName': ${effectiveWebError?.message}")
+            runCatching { Log.w(TAG, "Erreur lors de l'appel direct idelis.fr pour '$poleName': ${effectiveWebError?.message}") }
         }
 
-        // 2. Repli vers SOAP SIRI uniquement en cas d'échec réseau/HTTP du flux web direct
+        // 2. Repli vers SOAP SIRI uniquement en cas d'échec ou de lenteur excessive du flux web direct
         var siriError: Throwable? = null
         try {
-            val siriResult = siriService.getStopMonitoring(stopId, requestorRef)
-            if (siriResult.isSuccess) {
+            val siriResult = withTimeoutOrNull(siriFallbackTimeoutMs) {
+                siriService.getStopMonitoring(stopId, requestorRef)
+            }
+            if (siriResult == null) {
+                siriError = java.net.SocketTimeoutException("Le serveur temps réel SIRI met trop de temps à répondre")
+            } else if (siriResult.isSuccess) {
                 val visits = siriResult.getOrNull().orEmpty()
                 if (visits.isNotEmpty()) {
                     val comparisons = compareSiriAndGtfs(
                         siriVisits = visits,
-                        gtfsList = theoreticalDepartures,
+                        gtfsList = realGtfsDepartures,
                         isFromRealGtfs = theoFromRealGtfs
                     )
                     if (comparisons.isNotEmpty()) {
@@ -1631,10 +1642,10 @@ class IdelisRepository(
         } catch (e: Exception) {
             e.rethrowIfCancellation()
             siriError = e
-            Log.w(TAG, "Erreur réseau SIRI SOAP: ${e.message}")
+            runCatching { Log.w(TAG, "Erreur réseau SIRI SOAP: ${e.message}") }
         }
 
-        // 3. Le flux principal web a échoué et SIRI n'a pas pu fournir de passages temps réel :
+        // 3. Le flux principal web a échoué (ou est trop lent) et SIRI n'a pas pu fournir de passages temps réel :
         // afficher les horaires théoriques en tant que prévisions en conservant le diagnostic d'erreur.
         val friendlyError = NetworkErrorHelper.formatError(
             effectiveWebError ?: siriError,
@@ -1644,8 +1655,7 @@ class IdelisRepository(
             stop = stop,
             stopId = stopId,
             heavyHydrateDeferred = heavyHydrateDeferred,
-            initialTheoretical = theoreticalDepartures,
-            cleanWebDeps = emptyList(),
+            initialTheoretical = realGtfsDepartures,
             poleName = effectivePole
         )
         DeparturesResult(
@@ -1653,7 +1663,11 @@ class IdelisRepository(
             isOfflineFallback = true,
             isSimulation = false,
             statusMessage = if (fallbackDepartures.isNotEmpty()) {
-                "Prévisions théoriques (temps réel indisponible)"
+                if (webTimedOut) {
+                    "Prévisions théoriques (site idelis.fr trop lent)"
+                } else {
+                    "Prévisions théoriques (site idelis.fr indisponible)"
+                }
             } else {
                 friendlyError
             },
@@ -1668,18 +1682,8 @@ class IdelisRepository(
         stopId: String,
         heavyHydrateDeferred: Deferred<Unit>?,
         initialTheoretical: List<GtfsTheoreticalDeparture>,
-        cleanWebDeps: List<IdelisWebDeparture>,
         poleName: String?
     ): List<DepartureComparison> {
-        val webScheduled = buildWebScheduledTheoreticalDepartures(
-            webDepartures = cleanWebDeps,
-            stop = stop,
-            poleName = poleName
-        )
-        if (webScheduled.isNotEmpty()) {
-            return webScheduled
-        }
-
         if ((GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty()) &&
             heavyHydrateDeferred != null
         ) {
@@ -1698,102 +1702,6 @@ class IdelisRepository(
             stop = stop,
             poleName = poleName
         )
-    }
-
-    private fun buildWebScheduledTheoreticalDepartures(
-        webDepartures: List<IdelisWebDeparture>,
-        stop: GtfsStop?,
-        poleName: String?
-    ): List<DepartureComparison> {
-        val scheduledWeb = webDepartures.filter { !it.isRealTime }
-        if (scheduledWeb.isEmpty()) return emptyList()
-
-        val parisTz = GtfsScheduleIndex.PARIS_TZ
-        val nowCal = Calendar.getInstance(parisTz)
-        val nowMs = nowCal.timeInMillis
-        val nowHour = nowCal.get(Calendar.HOUR_OF_DAY)
-        val normalizedDirCache = HashMap<String, String>(16)
-        fun fastNorm(raw: String) = normalizedDirCache.getOrPut(raw) { normalizeDirection(raw) }
-
-        val candidates = ArrayList<DepartureComparison>(scheduledWeb.size)
-        val seenKeys = HashSet<String>()
-
-        scheduledWeb.forEachIndexed { index, dep ->
-            val hm = parseHourMinuteFast(dep.timeText)
-            val depCal = Calendar.getInstance(parisTz).apply {
-                timeInMillis = nowMs
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                if (hm != null) {
-                    val rawH = hm.first
-                    val m = hm.second
-                    set(Calendar.HOUR_OF_DAY, rawH % 24)
-                    set(Calendar.MINUTE, m)
-                    if (rawH >= 24 && nowHour >= 4) {
-                        add(Calendar.DAY_OF_YEAR, 1)
-                    } else if (rawH < 24 && timeInMillis < nowMs - 60_000L && rawH < 4 && nowHour >= 20) {
-                        add(Calendar.DAY_OF_YEAR, 1)
-                    }
-                } else {
-                    add(Calendar.MINUTE, (dep.waitMinutes ?: 0).coerceAtLeast(0))
-                }
-            }
-            val diffMs = depCal.timeInMillis - nowMs
-            if (diffMs < -60_000L) return@forEachIndexed
-
-            val minutesUntil = ((diffMs + 30_000L) / 60_000L).coerceAtLeast(0L)
-            val formattedTime = String.format(
-                Locale.FRANCE,
-                "%02d:%02d",
-                depCal.get(Calendar.HOUR_OF_DAY),
-                depCal.get(Calendar.MINUTE)
-            )
-            val lineKey = dep.lineRef.trim()
-                .let { if (it.startsWith("Ligne", true)) it.substring(5).trim() else it }
-                .uppercase(Locale.ROOT)
-            val dedupKey = "$lineKey|${fastNorm(dep.direction)}|$formattedTime"
-            if (!seenKeys.add(dedupKey)) return@forEachIndexed
-
-            val route = globalOfficialRoutesMap[lineKey] ?: officialRoutesMap[lineKey]
-            val colorHex = route?.colorHex?.removePrefix("#")?.takeIf { it.isNotBlank() }
-                ?: getRouteColors(dep.lineRef).first
-            val textHex = computeContrastTextHex(colorHex)
-            val iconUrl = resolveLineIconUrl(dep.lineRef) ?: dep.linePictoUrl
-            val quaiLabel = IdelisWebScraperService.extractQuaiLabel(dep.stopQuai)
-                ?: resolveQuaiFromServingsCache(
-                    lineRef = lineKey,
-                    depDirNorm = fastNorm(dep.direction),
-                    stop = stop,
-                    poleName = poleName,
-                    fastNormalizeDir = ::fastNorm
-                )
-            val dest = if (quaiLabel != null && !dep.direction.contains("Quai", ignoreCase = true)) {
-                "${dep.direction} ($quaiLabel)"
-            } else {
-                dep.direction
-            }
-
-            candidates.add(
-                DepartureComparison(
-                    id = "theo_web_${lineKey}_${index}_$formattedTime",
-                    lineRef = dep.lineRef,
-                    lineName = dep.lineName,
-                    destinationName = dest,
-                    routeColorHex = colorHex,
-                    routeTextColorHex = textHex,
-                    aimedDepartureTimeFormatted = formattedTime,
-                    expectedDepartureTimeFormatted = formattedTime,
-                    delayMinutes = 0,
-                    status = DepartureStatus.THEORETICAL_ONLY,
-                    isRealTime = false,
-                    minutesUntilDeparture = minutesUntil,
-                    comparisonLabel = "Prévision théorique • $formattedTime",
-                    iconUrl = iconUrl
-                )
-            )
-        }
-
-        return candidates.sortedBy { it.minutesUntilDeparture }
     }
 
     /**

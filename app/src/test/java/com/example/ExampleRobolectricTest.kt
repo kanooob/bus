@@ -1731,7 +1731,7 @@ class ExampleRobolectricTest {
                 webScraperService = com.example.data.remote.IdelisWebScraperService(client = mockWebClient)
             )
 
-            // 1. Un arrêt vide en HTTP 200 ne doit JAMAIS appeler SIRI SOAP (pas d'attente de 5s)
+            // 1. Un arrêt vide en HTTP 200 ne doit JAMAIS appeler SIRI SOAP ni afficher de bus théoriques fantômes
             val emptyRes = repo.getDeparturesForStop(
                 stopId = "WEB_EmptyStop",
                 stopOverride = com.example.data.model.GtfsStop(
@@ -1740,11 +1740,9 @@ class ExampleRobolectricTest {
                     parentStation = "EmptyStop"
                 )
             )
-            assertTrue("Le repli théorique doit être actif quand 0 bus temps réel sont disponibles", emptyRes.isTheoreticalFallback)
-            assertTrue("Des prévisions théoriques doivent être affichées en l'absence de bus", emptyRes.departures.isNotEmpty())
-            assertTrue(
-                emptyRes.departures.all { !it.isRealTime && it.status == com.example.data.model.DepartureStatus.THEORETICAL_ONLY }
-            )
+            assertFalse("Une réponse HTTP 200 sans bus n'est pas une erreur", emptyRes.isError)
+            assertFalse("Le repli théorique ne doit pas être actif quand idelis.fr répond normalement sans bus", emptyRes.isTheoreticalFallback)
+            assertTrue("Aucun bus théorique ne doit être affiché quand idelis.fr confirme qu'il n'y a pas de bus", emptyRes.departures.isEmpty())
             assertEquals("SIRI ne doit pas être interrogé quand stop_monitoring HTTP 200 a déjà répondu", 0, siriCalls.get())
 
             // 2. ViewModel : sélection d'un nouvel arrêt -> clear immédiat + isLoading = true, puis retour -> cache instantané

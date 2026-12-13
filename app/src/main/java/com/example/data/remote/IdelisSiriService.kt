@@ -7,17 +7,24 @@ import com.example.data.model.SiriMonitoredStopVisit
 import com.example.data.model.TrafficAlert
 import com.example.data.remote.NetworkErrorHelper.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Service réseau pour l'API SOAP SIRI d'Idelis (https://api.idelis.fr/siri.svc).
@@ -41,7 +48,7 @@ class IdelisSiriService(
         private const val TAG = "IdelisSiriService"
         const val IDELIS_SOAP_ENDPOINT = "https://api.idelis.fr/siri.svc"
         const val DEFAULT_REQUESTOR_REF = "IDELIS_MOBILE_CLIENT"
-        private const val TIMEOUT_SECONDS = 5L
+        private const val TIMEOUT_SECONDS = 4L
     }
 
     fun buildStopMonitoringEnvelope(stopId: String, requestorRef: String = DEFAULT_REQUESTOR_REF): String {
@@ -84,14 +91,44 @@ class IdelisSiriService(
             .build()
 
         try {
-            Log.d(TAG, "Appel SIRI SOAP vers $effectiveEndpoint (GetStopMonitoring) pour l'arrêt $stopId")
-            val responseXml = okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errorMsg = "HTTP ${response.code}: ${response.message}"
-                    Log.w(TAG, "Échec appel SOAP GetStopMonitoring: $errorMsg")
-                    return@withContext Result.failure(HttpStatusException(response.code, response.message))
+            runCatching { Log.d(TAG, "Appel SIRI SOAP vers $effectiveEndpoint (GetStopMonitoring) pour l'arrêt $stopId") }
+            val responseXml = suspendCancellableCoroutine { cont ->
+                val call = okHttpClient.newCall(request)
+                cont.invokeOnCancellation {
+                    try {
+                        call.cancel()
+                    } catch (_: Exception) {
+                    }
                 }
-                response.body?.string().orEmpty()
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            response.use { res ->
+                                if (!res.isSuccessful) {
+                                    runCatching { Log.w(TAG, "Échec appel SOAP GetStopMonitoring: HTTP ${res.code}: ${res.message}") }
+                                    if (cont.isActive) {
+                                        cont.resumeWithException(HttpStatusException(res.code, res.message))
+                                    }
+                                } else {
+                                    val xml = res.body?.string().orEmpty()
+                                    if (cont.isActive) {
+                                        cont.resume(xml)
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            if (cont.isActive) {
+                                cont.resumeWithException(t)
+                            }
+                        }
+                    }
+                })
             }
             if (responseXml.isBlank()) {
                 return@withContext Result.failure(InvalidServerResponseException("Réponse SOAP XML vide du serveur SIRI."))
@@ -101,7 +138,7 @@ class IdelisSiriService(
             Result.success(visits)
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            Log.w(TAG, "Erreur réseau SOAP SIRI: ${e.message}")
+            runCatching { Log.w(TAG, "Erreur réseau SOAP SIRI: ${e.message}") }
             Result.failure(e)
         }
     }

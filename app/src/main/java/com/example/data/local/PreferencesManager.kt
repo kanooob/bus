@@ -83,6 +83,9 @@ class PreferencesManager(context: Context) {
         private const val KEY_CURRENT_VERSION_RELEASE_NOTES = "current_version_release_notes"
         private const val KEY_CURRENT_VERSION_RELEASE_URL = "current_version_release_url"
 
+        // Carte d'accès rapide au récap en décembre (masquée après ouverture ou fermeture)
+        private const val KEY_HIDDEN_DECEMBER_RECAP_YEARS = "hidden_december_recap_years"
+
         const val DEFAULT_WEB_URL = "https://www.idelis.fr/?type=777"
         private const val LEGACY_GTFS_ZIP_URL = "https://opendata.idelis.fr/?file=GTFS_MultiRoutes/Data.GTFS.zip"
         private const val LEGACY_ALT_GTFS_ZIP_URL = "https://data.idelis.fr/api/explore/v2.1/catalog/datasets/fichier-des-donnees-theoriques-du-reseau-idelis-au-format-gtfs/alternative_exports/https_opendata_idelis_fr_file_gtfs_multiroutes_data_gtfs_zip/"
@@ -484,10 +487,28 @@ class PreferencesManager(context: Context) {
             .apply()
     }
 
+    fun getHiddenDecemberRecapYears(): Set<String> {
+        return prefs.getStringSet(KEY_HIDDEN_DECEMBER_RECAP_YEARS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun isDecemberRecapBannerHiddenForYear(year: Int): Boolean {
+        return getHiddenDecemberRecapYears().contains(year.toString())
+    }
+
+    fun markDecemberRecapBannerHiddenForYear(year: Int) {
+        val current = getHiddenDecemberRecapYears().toMutableSet()
+        if (current.add(year.toString())) {
+            prefs.edit().putStringSet(KEY_HIDDEN_DECEMBER_RECAP_YEARS, current).apply()
+        }
+    }
+
     // 4. Avancé : Sauvegarde et restauration JSON
-    fun exportBackupJson(): String {
+    fun exportBackupJson(yearlyRecapJson: JSONObject? = null): String {
         val favArray = JSONArray()
         getFavoriteStopIds().sorted().forEach { favArray.put(it) }
+
+        val hiddenRecapArray = JSONArray()
+        getHiddenDecemberRecapYears().sorted().forEach { hiddenRecapArray.put(it) }
 
         val settingsObj = JSONObject().apply {
             put("themeMode", getThemeMode().name)
@@ -508,6 +529,7 @@ class PreferencesManager(context: Context) {
             put("githubRepo", getGithubRepo())
             put("githubTag", getGithubTag())
             put("usageStatsEnabled", isUsageStatsEnabled())
+            put("hiddenDecemberRecapYears", hiddenRecapArray)
         }
 
         val recentArray = JSONArray()
@@ -520,14 +542,20 @@ class PreferencesManager(context: Context) {
             put("favoriteStopIds", favArray)
             put("recentStopIds", recentArray)
             put("settings", settingsObj)
+            if (yearlyRecapJson != null) {
+                put("yearlyRecap", yearlyRecapJson)
+            }
         }
         return root.toString(2)
     }
 
-    fun importBackupJson(jsonString: String): Result<Int> {
+    fun importBackupJson(
+        jsonString: String,
+        onRecapDataFound: ((JSONObject) -> Boolean)? = null
+    ): Result<Int> {
         return try {
             val root = JSONObject(jsonString)
-            if (!root.has("settings") && !root.has("favoriteStopIds")) {
+            if (!root.has("settings") && !root.has("favoriteStopIds") && !root.has("yearlyRecap")) {
                 return Result.failure(IllegalArgumentException("Fichier JSON invalide : champs manquants"))
             }
 
@@ -602,6 +630,18 @@ class PreferencesManager(context: Context) {
                 if (settingsObj.has("usageStatsEnabled")) {
                     setUsageStatsEnabled(settingsObj.optBoolean("usageStatsEnabled", true))
                 }
+                settingsObj.optJSONArray("hiddenDecemberRecapYears")?.let { hiddenArr ->
+                    val years = mutableSetOf<String>()
+                    for (i in 0 until hiddenArr.length()) {
+                        val y = hiddenArr.optString(i, "").trim()
+                        if (y.isNotBlank()) years.add(y)
+                    }
+                    prefs.edit().putStringSet(KEY_HIDDEN_DECEMBER_RECAP_YEARS, years).apply()
+                }
+            }
+
+            root.optJSONObject("yearlyRecap")?.let { recapObj ->
+                onRecapDataFound?.invoke(recapObj)
             }
 
             Result.success(favoritesCount)

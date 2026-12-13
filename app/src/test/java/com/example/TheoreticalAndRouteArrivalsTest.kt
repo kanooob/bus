@@ -128,7 +128,7 @@ class TheoreticalAndRouteArrivalsTest {
         val prevStops = IdelisRepository.globalDownloadedStopsCache
         val prevServings = IdelisRepository.globalServingsByStopName
 
-        // Mode 0 = erreur réseau, Mode 1 = 200 OK avec 0 bus temps réel, Mode 2 = 200 OK avec 1 bus temps réel
+        // Mode 0 = erreur réseau, Mode 1 = 200 OK avec 0 bus temps réel, Mode 2 = 200 OK avec 1 bus temps réel, Mode 3 = très lent (timeout)
         var mode = 0
         val webClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -144,6 +144,16 @@ class TheoreticalAndRouteArrivalsTest {
                             .message("OK")
                             .body("""<div class="alert alert-info">Aucun passage en temps réel</div>""".toResponseBody(null))
                             .build()
+                        3 -> {
+                            Thread.sleep(600L)
+                            Response.Builder()
+                                .request(chain.request())
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body("""<div class="alert alert-info">Trop tard</div>""".toResponseBody(null))
+                                .build()
+                        }
                         else -> Response.Builder()
                             .request(chain.request())
                             .protocol(Protocol.HTTP_1_1)
@@ -181,7 +191,10 @@ class TheoreticalAndRouteArrivalsTest {
                 exploreService = IdelisExploreService(fastExploreClient()),
                 gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
                 webScraperService = IdelisWebScraperService(client = webClient)
-            )
+            ).apply {
+                webMonitoringTimeoutMs = 200L
+                siriFallbackTimeoutMs = 200L
+            }
             val stop = GtfsStop("ID_BOSQUET", "Pôle Bosquet", "Pôle Bosquet", 43.2951, -0.3698)
 
             // 1. Idelis hors-service -> horaires théoriques avec drapeau prévision
@@ -192,15 +205,22 @@ class TheoreticalAndRouteArrivalsTest {
             assertTrue(offlineResult.departures.isNotEmpty())
             assertTrue(offlineResult.departures.all { !it.isRealTime && it.status == DepartureStatus.THEORETICAL_ONLY })
 
-            // 2. Idelis HTTP 200 mais 0 bus temps réel -> horaires théoriques avec drapeau prévision
+            // 2. Idelis HTTP 200 mais 0 bus -> AUCUN horaire théorique fantôme affiché
             mode = 1
             val emptyLiveResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
             assertFalse(emptyLiveResult.isError)
-            assertTrue(emptyLiveResult.isTheoreticalFallback)
-            assertTrue(emptyLiveResult.departures.isNotEmpty())
-            assertTrue(emptyLiveResult.departures.all { !it.isRealTime && it.status == DepartureStatus.THEORETICAL_ONLY })
+            assertFalse(emptyLiveResult.isTheoreticalFallback)
+            assertTrue(emptyLiveResult.departures.isEmpty())
 
-            // 3. Idelis retourne au moins 1 bus temps réel -> AUCUN horaire théorique mélangé
+            // 3. Idelis très lent à répondre -> bascule sur les horaires théoriques (prévision)
+            mode = 3
+            val slowResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
+            assertTrue(slowResult.isError)
+            assertTrue(slowResult.isTheoreticalFallback)
+            assertTrue(slowResult.departures.isNotEmpty())
+            assertTrue(slowResult.departures.all { !it.isRealTime && it.status == DepartureStatus.THEORETICAL_ONLY })
+
+            // 4. Idelis retourne au moins 1 bus temps réel -> AUCUN horaire théorique mélangé
             mode = 2
             val liveResult = repo.getDeparturesForStop(stop.stopId, forceRefresh = true, stopOverride = stop)
             assertFalse(liveResult.isError)

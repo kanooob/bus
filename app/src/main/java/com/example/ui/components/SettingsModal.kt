@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudDownload
@@ -130,11 +131,15 @@ import com.example.data.model.TrafficRefreshFrequency
 import com.example.data.model.UpdateNetworkMode
 import com.example.data.model.WidgetLocationFrequency
 import com.example.data.model.WidgetRefreshFrequency
+import com.example.data.model.YearlyRecapIndexItem
 import com.example.data.remote.AppUpdateNotifier
 import com.example.data.remote.AppUpdateState
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.NotificationChannels
 import com.example.data.remote.formatReleaseNotesForDisplay
+import com.example.ui.recap.RecapShareImageGenerator
+import com.example.ui.recap.parseComposeColor
+import com.example.ui.theme.IdelisGold
 import com.example.ui.theme.TransitSurface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -164,6 +169,11 @@ private enum class SettingsCategory(
         title = "Widgets d'écran d'accueil",
         icon = Icons.Default.Widgets,
         testTag = "settings_category_widgets"
+    ),
+    MY_RECAPS(
+        title = "Mes Récaps",
+        icon = Icons.Default.AutoAwesome,
+        testTag = "settings_category_my_recaps"
     ),
     ADVANCED(
         title = "Avancé",
@@ -247,6 +257,8 @@ fun SettingsModal(
     isLoadingCurrentVersionNotes: Boolean = false,
     currentVersionNotesError: String? = null,
     onRefreshCurrentVersionNotes: () -> Unit = {},
+    availableRecapYears: List<YearlyRecapIndexItem> = emptyList(),
+    onOpenYearlyRecap: (Int) -> Unit = {},
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -545,6 +557,24 @@ fun SettingsModal(
                                         cardColor = cardColor,
                                         primaryColor = primaryColor,
                                         onClick = { selectedCategory = SettingsCategory.WIDGETS }
+                                    )
+                                }
+
+                                item {
+                                    val latestRecap = availableRecapYears.firstOrNull()
+                                    val recapSummary = if (latestRecap == null) {
+                                        "Statistiques annuelles de vos trajets"
+                                    } else {
+                                        val linePart = latestRecap.favoriteLine?.let { " • ${it.lineName}" }.orEmpty()
+                                        "${availableRecapYears.size} année(s) • ${latestRecap.year} (${latestRecap.totalOpenings} ouv.$linePart)"
+                                    }
+                                    SettingsCategoryMenuCard(
+                                        category = SettingsCategory.MY_RECAPS,
+                                        summary = recapSummary,
+                                        badgeText = if (availableRecapYears.isNotEmpty()) "${availableRecapYears.size}" else null,
+                                        cardColor = cardColor,
+                                        primaryColor = primaryColor,
+                                        onClick = { selectedCategory = SettingsCategory.MY_RECAPS }
                                     )
                                 }
 
@@ -1479,13 +1509,138 @@ fun SettingsModal(
                                         }
                                     }
 
+                                    SettingsCategory.MY_RECAPS -> {
+                                        item {
+                                            SettingsSectionGroup(
+                                                sectionTitle = "Historique annuel",
+                                                primaryColor = primaryColor,
+                                                cardColor = cardColor
+                                            ) {
+                                                if (availableRecapYears.isEmpty()) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(16.dp)
+                                                            .testTag("my_recaps_empty_state"),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Aucun récap enregistré pour le moment",
+                                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = contentColor
+                                                            )
+                                                        )
+                                                        Text(
+                                                            text = "Vos ouvertures, arrêts consultés, lignes favorites et retards observés apparaîtront ici.",
+                                                            style = MaterialTheme.typography.bodySmall.copy(color = mutedColor)
+                                                        )
+                                                    }
+                                                } else {
+                                                    availableRecapYears.forEachIndexed { idx, yearItem ->
+                                                        if (idx > 0) SectionDivider()
+                                                        val favLine = yearItem.favoriteLine
+                                                        val lineColor = parseComposeColor(favLine?.colorHex, primaryColor)
+                                                        val lineTextColor = parseComposeColor(favLine?.textColorHex, Color.White)
+                                                        val subtitleParts = buildList {
+                                                            add("${yearItem.totalOpenings} ouv.")
+                                                            yearItem.favoriteStopName?.let { add(it) }
+                                                            add(RecapShareImageGenerator.formatSignedMinutes(yearItem.cumulativeDelayMinutes))
+                                                        }.joinToString(" • ")
+
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clickable { onOpenYearlyRecap(yearItem.year) }
+                                                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                                                .testTag("recap_year_item_${yearItem.year}"),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            if (favLine != null) {
+                                                                IdelisLineIconBadge(
+                                                                    lineRef = favLine.lineRef,
+                                                                    iconUrl = favLine.iconUrl,
+                                                                    routeColor = lineColor,
+                                                                    routeTextColor = lineTextColor,
+                                                                    size = 40.dp,
+                                                                    contentDescription = "Ligne favorite ${favLine.lineRef}"
+                                                                )
+                                                            } else {
+                                                                SettingsLeadingIcon(
+                                                                    icon = Icons.Default.AutoAwesome,
+                                                                    tint = IdelisGold
+                                                                )
+                                                            }
+                                                            Spacer(modifier = Modifier.width(14.dp))
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "Récap ${yearItem.year}",
+                                                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = contentColor
+                                                                        )
+                                                                    )
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(999.dp),
+                                                                        color = if (yearItem.isCurrentYear) {
+                                                                            primaryColor.copy(alpha = 0.16f)
+                                                                        } else {
+                                                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                                                        }
+                                                                    ) {
+                                                                        Text(
+                                                                            text = if (yearItem.isCurrentYear) "En cours" else "Compacté",
+                                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                                color = if (yearItem.isCurrentYear) primaryColor else mutedColor,
+                                                                                fontWeight = FontWeight.SemiBold
+                                                                            )
+                                                                        )
+                                                                    }
+                                                                }
+                                                                Spacer(modifier = Modifier.height(3.dp))
+                                                                Text(
+                                                                    text = subtitleParts,
+                                                                    style = MaterialTheme.typography.bodySmall.copy(color = mutedColor),
+                                                                    maxLines = 2,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                                contentDescription = "Ouvrir le récap ${yearItem.year}",
+                                                                tint = mutedColor
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        item {
+                                            Text(
+                                                text = "À la fin de chaque année, les données détaillées sont automatiquement condensées en un résumé léger pour vos prochains récaps.",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    color = mutedColor,
+                                                    lineHeight = 18.sp
+                                                ),
+                                                modifier = Modifier.padding(horizontal = 6.dp)
+                                            )
+                                        }
+                                    }
+
                                     SettingsCategory.ADVANCED -> {
                                         item {
                                             SettingsSubmenuCard(cardColor = cardColor) {
                                                 SettingsOptionRow(
                                                     icon = Icons.Default.Backup,
                                                     title = "Sauvegarde et restauration",
-                                                    currentValue = "Exporter ou importer les favoris et les paramètres au format JSON.",
+                                                    currentValue = "Exporter ou importer favoris, paramètres et récaps en JSON.",
                                                     isSubtitleNeutral = true,
                                                     onClick = {
                                                         localBackupStatus = null
@@ -1972,7 +2127,7 @@ fun SettingsModal(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Exporter ou importer les favoris et les paramètres au format JSON.",
+                            text = "Exporter ou importer vos favoris, vos paramètres et vos récaps annuels au format JSON.",
                             style = MaterialTheme.typography.bodyMedium.copy(color = mutedColor)
                         )
 
