@@ -132,8 +132,9 @@ class IdelisWebScraperService(
         private const val TAG = "IdelisWebScraper"
         const val BASE_URL = "https://www.idelis.fr/?type=777"
         const val IDELIS_HOST = "https://www.idelis.fr"
+        const val IDELIS_ORIGIN = "https://www.idelis.fr"
         const val IDELIS_REFERER = "https://www.idelis.fr/"
-        const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
 
         private val QUAI_EXTRACT_REGEX = Regex("""\bquai[s]?\s*[:\-]?\s*([a-z]\d?|\d{1,2})\b""", RegexOption.IGNORE_CASE)
         private val ARRET_LABEL_REGEX = Regex("""(?:^|\s*[-–—]\s*|\s+)Arr[êe]t\s*:\s*""", RegexOption.IGNORE_CASE)
@@ -230,6 +231,7 @@ class IdelisWebScraperService(
                 .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("Referer", IDELIS_REFERER)
+                .header("Origin", IDELIS_ORIGIN)
                 .header("Accept", "text/html, */*; q=0.01")
                 .build()
 
@@ -298,6 +300,92 @@ class IdelisWebScraperService(
     }
 
     /**
+     * 1b. REQUÊTE DE GÉOLOCALISATION DES ARRÊTS LES PLUS PROCHES (autocomplete_byLatLng)
+     * URL : https://www.idelis.fr/?type=777
+     * Méthode : POST
+     * Corps : requete=autocomplete_byLatLng&requete_val[coords][latitude]=...&requete_val[coords][longitude]=...
+     * Parse la réponse HTML avec Jsoup.parseBodyFragment(html) pour extraire chaque li.ui-menu-item
+     * et son lien a[data-pole].
+     */
+    suspend fun autocompleteByLatLng(
+        latitude: Double,
+        longitude: Double
+    ): Result<List<IdelisWebStop>> = withContext(Dispatchers.IO) {
+        try {
+            val formBody = FormBody.Builder(Charsets.UTF_8)
+                .add("requete", "autocomplete_byLatLng")
+                .add("requete_val[coords][latitude]", latitude.toString())
+                .add("requete_val[coords][longitude]", longitude.toString())
+                .build()
+
+            val request = Request.Builder()
+                .url(effectiveUrl)
+                .post(formBody)
+                .header("User-Agent", USER_AGENT)
+                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Referer", IDELIS_REFERER)
+                .header("Origin", IDELIS_ORIGIN)
+                .header("Accept", "text/html, */*; q=0.01")
+                .build()
+
+            val html = executePostHtmlWithRetry(request)
+            if (html.trim().equals("ajax only", ignoreCase = true)) {
+                return@withContext Result.failure(
+                    InvalidServerResponseException("La recherche d'arrêts par géolocalisation a renvoyé une réponse incomplète.")
+                )
+            }
+            if (html.isBlank()) {
+                return@withContext Result.success(emptyList())
+            }
+
+            val stopItems = parseAutocompleteByLatLngHtml(html)
+            if (stopItems.isEmpty() && looksLikeFullHtmlPage(html)) {
+                return@withContext Result.failure(
+                    InvalidServerResponseException("Réponse inattendue du serveur Idelis pendant la géolocalisation.")
+                )
+            }
+
+            safeLogD("autocomplete_byLatLng ($latitude, $longitude): ${stopItems.size} arrêt(s) trouvé(s)")
+            Result.success(stopItems)
+        } catch (e: Exception) {
+            e.rethrowIfCancellation()
+            safeLogE("Erreur autocomplete_byLatLng ($latitude, $longitude): ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Parse le fragment HTML retourné par `requete=autocomplete_byLatLng` avec Jsoup.parseBodyFragment.
+     * Extrait chaque élément `li.ui-menu-item`, l'attribut `data-pole` sur `a[data-pole]` et le texte nettoyé.
+     */
+    fun parseAutocompleteByLatLngHtml(html: String): List<IdelisWebStop> {
+        if (html.isBlank()) return emptyList()
+        val doc = Jsoup.parseBodyFragment(html)
+        val stopItems = mutableListOf<IdelisWebStop>()
+        val seenPoles = mutableSetOf<String>()
+
+        val items = doc.select("li.ui-menu-item")
+        for (item in items) {
+            val anchor = item.selectFirst("a[data-pole]") ?: continue
+            val pole = anchor.attr("data-pole").trim()
+            val displayName = anchor.text().trim()
+                .ifBlank { item.attr("data-value").trim() }
+                .ifBlank { pole }
+
+            if (pole.isNotBlank() && displayName.isNotBlank() && seenPoles.add(pole.lowercase(Locale.ROOT))) {
+                stopItems.add(
+                    IdelisWebStop(
+                        pole = pole,
+                        name = displayName
+                    )
+                )
+            }
+        }
+        return stopItems
+    }
+
+    /**
      * 2. REQUÊTE DES PROCHAINS PASSAGES (Stop Monitoring en direct)
      * Corps : requete=stop_monitoring&requete_val[pole]=NOM_DU_POLE
      * Extrait les lignes, directions, quais et horaires de passage en direct,
@@ -321,6 +409,7 @@ class IdelisWebScraperService(
                 .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("Referer", IDELIS_REFERER)
+                .header("Origin", IDELIS_ORIGIN)
                 .header("Accept", "text/html, */*; q=0.01")
                 .build()
 

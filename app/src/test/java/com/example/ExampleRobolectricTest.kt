@@ -782,12 +782,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `nearest stop searches autocomplete with few-word fallback and fetches matching pole instead of Bosquet`() = kotlinx.coroutines.runBlocking {
+    fun `nearest stop uses autocomplete_byLatLng and fetches stop_monitoring for returned data-pole`() = kotlinx.coroutines.runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = com.example.data.local.IdelisDatabase.getInstance(context)
         db.stopDao().clearAllStops()
 
-        val recordedAutocompleteQueries = mutableListOf<String>()
+        val recordedLatLngParams = mutableListOf<Map<String, String>>()
         val recordedMonitoringPoles = mutableListOf<String>()
 
         val mockClient = okhttp3.OkHttpClient.Builder()
@@ -808,29 +808,29 @@ class ExampleRobolectricTest {
                     .message("OK")
 
                 when (requete) {
-                    "autocomplete" -> {
-                        val search = params["requete_val[search]"].orEmpty()
-                        recordedAutocompleteQueries.add(search)
-                        val html = if (search.equals("Mitterrand", ignoreCase = true) ||
-                            search.equals("Hôpital Mitterrand", ignoreCase = true)
-                        ) {
-                            """
-                            <li class="ui-menu-item"><a data-pole="Lycée Mitterrand">Lycée Mitterrand</a></li>
-                            <li class="ui-menu-item"><a data-pole="Hôpital François Mitterrand">Hôpital François Mitterrand</a></li>
-                            """.trimIndent()
-                        } else {
-                            ""
-                        }
+                    "autocomplete_byLatLng" -> {
+                        recordedLatLngParams.add(params)
+                        assertEquals("XMLHttpRequest", req.header("X-Requested-With"))
+                        assertEquals("https://www.idelis.fr/", req.header("Referer"))
+                        assertEquals("https://www.idelis.fr", req.header("Origin"))
+                        val html = """
+                            <li class="col-12 ui-menu-item btn-light" data-value="Clemenceau" id="ui-id-5" tabindex="-1">
+                            <a style="cursor:pointer" class="d-block m-3" data-pole="Clemenceau">Clemenceau</a>
+                            </li>
+                            <li class="col-12 ui-menu-item btn-light" data-value="Bosquet" id="ui-id-6" tabindex="-1">
+                            <a style="cursor:pointer" class="d-block m-3" data-pole="Bosquet">Bosquet</a>
+                            </li>
+                        """.trimIndent()
                         builder.body(okhttp3.ResponseBody.create(null, html)).build()
                     }
                     "stop_monitoring" -> {
                         val pole = params["requete_val[pole]"].orEmpty()
                         recordedMonitoringPoles.add(pole)
-                        val html = if (pole == "Hôpital François Mitterrand") {
+                        val html = if (pole == "Clemenceau") {
                             """
                             <div class="ligne-group">
                                 <div class="row"><div class="col-12"><img class="picto-ligne" src="/fileadmin/user_upload/pictos/F.png" alt="Ligne F" /></div></div>
-                                <div class="row"><div class="col-12"><span class="text-black-50">Direction: PAU Gare de Pau - Arrêt: Hôpital François Mitterrand</span></div></div>
+                                <div class="row"><div class="col-12"><span class="text-black-50">Direction: PAU Gare de Pau - Arrêt: Clemenceau</span></div></div>
                                 <div class="row"><div class="col-3 pr-1"><div class="p-1 text-center border rounded text-white bg-primary">4 min</div></div></div>
                             </div>
                             """.trimIndent()
@@ -851,40 +851,23 @@ class ExampleRobolectricTest {
             webScraperService = webService
         )
 
-        // Simuler un arrêt OpenDataSoft proche de l'utilisateur dont le libellé exact diffère du site web
-        com.example.data.repository.IdelisRepository.globalDownloadedStopsCache = listOf(
-            com.example.data.remote.StopServing(
-                timeo = 9001,
-                stopName = "PAU Hôpital F. Mitterrand Quai A",
-                pole = null,
-                lineRef = "F",
-                direction = "PAU Gare de Pau",
-                sens = 1,
-                commune = "Pau",
-                lat = 43.3256,
-                lon = -0.3475
-            )
-        )
-
-        val resolution = repo.resolveAndSaveNearestStop(userLat = 43.3257, userLon = -0.3474)
+        val resolution = repo.resolveAndSaveNearestStop(userLat = 43.295492, userLon = -0.368481)
         org.junit.Assert.assertNotNull(resolution)
         assertTrue(resolution!!.matchedViaWebSearch)
-        assertEquals("Hôpital François Mitterrand", resolution.stop.stopName)
-        assertEquals("Hôpital François Mitterrand", resolution.stop.parentStation)
-        assertTrue(
-            "La recherche doit d'abord essayer le nom complet puis se replier sur quelques mots",
-            recordedAutocompleteQueries.first() == "PAU Hôpital F. Mitterrand Quai A" &&
-                recordedAutocompleteQueries.size >= 2
-        )
+        assertEquals("Clemenceau", resolution.stop.stopName)
+        assertEquals("Clemenceau", resolution.stop.parentStation)
+        assertEquals(2, resolution.nearbyStops.size)
+        assertEquals(1, recordedLatLngParams.size)
+        assertEquals("43.295492", recordedLatLngParams[0]["requete_val[coords][latitude]"])
+        assertEquals("-0.368481", recordedLatLngParams[0]["requete_val[coords][longitude]"])
 
-        // Vérifier que l'arrêt est bien enregistré en base et utilisé pour getDeparturesForStop (pas Bosquet !)
+        // Vérifier que l'arrêt est bien enregistré en base et utilisé pour getDeparturesForStop (Clemenceau)
         val persisted = db.stopDao().getStopById(resolution.stop.stopId)
         org.junit.Assert.assertNotNull(persisted)
 
         val departuresResult = repo.getDeparturesForStop(resolution.stop.stopId)
-        assertEquals(listOf("Hôpital François Mitterrand"), recordedMonitoringPoles)
+        assertEquals(listOf("Clemenceau"), recordedMonitoringPoles)
         assertEquals(1, departuresResult.departures.size)
-        assertFalse(departuresResult.departures[0].destinationName.contains("Bosquet", ignoreCase = true))
         assertTrue(departuresResult.departures[0].destinationName.contains("PAU Gare de Pau"))
     }
 

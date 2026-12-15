@@ -411,7 +411,7 @@ fun WidgetConfigureScreen(
                     } else null
 
                     val resolved = if (lastLoc != null) {
-                        repo.resolveAndSaveNearestStop(lastLoc.latitude, lastLoc.longitude, stops)
+                        repo.resolveAndSaveNearestStop(lastLoc.latitude, lastLoc.longitude)
                     } else null
 
                     if (resolved != null) {

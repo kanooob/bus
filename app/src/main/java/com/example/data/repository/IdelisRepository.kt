@@ -70,8 +70,9 @@ data class DeparturesResult(
 
 data class NearestStopResolution(
     val stop: GtfsStop,
-    val distanceMeters: Double,
-    val matchedViaWebSearch: Boolean
+    val nearbyStops: List<IdelisWebStop> = emptyList(),
+    val distanceMeters: Double? = null,
+    val matchedViaWebSearch: Boolean = true
 )
 
 /**
@@ -215,92 +216,50 @@ class IdelisRepository(
     }
 
     /**
-     * Identifie l'arrêt géolocalisé le plus proche, le recherche sur idelis.fr comme une recherche manuelle
-     * (avec repli sur quelques mots et sélection du plus ressemblant), puis le sauvegarde en base locale.
+     * Interroge directement l'endpoint AJAX interne d'Idelis (`requete=autocomplete_byLatLng`)
+     * pour obtenir la liste des arrêts à proximité des coordonnées GPS fournies.
+     */
+    suspend fun findNearestWebStops(
+        userLat: Double,
+        userLon: Double
+    ): Result<List<IdelisWebStop>> {
+        return webScraperService.autocompleteByLatLng(userLat, userLon)
+    }
+
+    /**
+     * Interroge directement l'endpoint AJAX interne d'Idelis (`requete=autocomplete_byLatLng`)
+     * avec les coordonnées GPS actuelles de l'appareil, sélectionne le pôle demandé
+     * (ou le premier résultat de la liste par défaut), puis l'enregistre en base locale
+     * pour déclencher ensuite `requete=stop_monitoring`.
      */
     suspend fun resolveAndSaveNearestStop(
         userLat: Double,
         userLon: Double,
-        fallbackStops: List<GtfsStop> = emptyList()
+        selectedPole: String? = null
     ): NearestStopResolution? = withContext(Dispatchers.IO) {
-        ensureStopsAndRoutesLoaded()
-
-        fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-            val dLat = Math.toRadians(lat2 - lat1)
-            val dLon = Math.toRadians(lon2 - lon1)
-            val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
-                Math.sin(dLon / 2) * Math.sin(dLon / 2)
-            val c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-            return 6371000.0 * c
+        val result = webScraperService.autocompleteByLatLng(userLat, userLon)
+        if (result.isFailure) {
+            result.exceptionOrNull()?.let { throw it }
+            return@withContext null
         }
 
-        val requestStops = globalDownloadedStopsCache.filter { it.lat != 0.0 && it.lon != 0.0 }
-        val nearestFromRequest = requestStops.minByOrNull {
-            distanceMeters(userLat, userLon, it.lat, it.lon)
+        val candidates = result.getOrNull().orEmpty()
+        if (candidates.isEmpty()) {
+            return@withContext null
         }
 
-        val dbGeoStops = (database.stopDao().getAllStopsList() + fallbackStops)
-            .distinctBy { it.stopId }
-            .filter { it.stopLat != 0.0 && it.stopLon != 0.0 }
-        val nearestFromDb = dbGeoStops.minByOrNull {
-            distanceMeters(userLat, userLon, it.stopLat, it.stopLon)
+        val chosen = if (!selectedPole.isNullOrBlank()) {
+            candidates.firstOrNull { it.pole.equals(selectedPole.trim(), ignoreCase = true) }
+                ?: candidates.first()
+        } else {
+            candidates.first()
         }
 
-        val distRequest = nearestFromRequest?.let { distanceMeters(userLat, userLon, it.lat, it.lon) } ?: Double.MAX_VALUE
-        val distDb = nearestFromDb?.let { distanceMeters(userLat, userLon, it.stopLat, it.stopLon) } ?: Double.MAX_VALUE
-
-        val rawName: String
-        val fallbackPole: String?
-        val stopLat: Double
-        val stopLon: Double
-        val bestDist: Double
-        val fallbackDesc: String
-
-        when {
-            nearestFromRequest != null && distRequest <= distDb -> {
-                rawName = nearestFromRequest.stopName
-                fallbackPole = nearestFromRequest.pole
-                stopLat = nearestFromRequest.lat
-                stopLon = nearestFromRequest.lon
-                bestDist = distRequest
-                fallbackDesc = "Arrêt géolocalisé • Ligne ${nearestFromRequest.lineRef}"
-            }
-            nearestFromDb != null -> {
-                rawName = nearestFromDb.stopName
-                fallbackPole = nearestFromDb.parentStation
-                stopLat = nearestFromDb.stopLat
-                stopLon = nearestFromDb.stopLon
-                bestDist = distDb
-                fallbackDesc = nearestFromDb.stopDesc ?: "Arrêt géolocalisé"
-            }
-            else -> return@withContext null
-        }
-
-        val matchedWebStop = resolveWebStopByName(rawName, fallbackPole)
-        if (matchedWebStop != null) {
-            val saved = saveWebStop(matchedWebStop, lat = stopLat, lon = stopLon)
-            return@withContext NearestStopResolution(
-                stop = saved,
-                distanceMeters = bestDist,
-                matchedViaWebSearch = true
-            )
-        }
-
-        val cleanPole = (fallbackPole?.takeIf { it.isNotBlank() } ?: getCanonicalStopName(rawName)).trim()
-        val fallbackStop = GtfsStop(
-            stopId = "WEB_" + cleanPole.replace(Regex("[^a-zA-Z0-9]"), "_"),
-            stopName = getCanonicalStopName(rawName),
-            stopDesc = "$fallbackDesc (Pôle : $cleanPole)",
-            parentStation = cleanPole,
-            stopLat = stopLat,
-            stopLon = stopLon
-        )
-        val savedFallback = ensureStopSaved(fallbackStop)
+        val saved = saveWebStop(chosen)
         NearestStopResolution(
-            stop = savedFallback,
-            distanceMeters = bestDist,
-            matchedViaWebSearch = false
+            stop = saved,
+            nearbyStops = candidates,
+            matchedViaWebSearch = true
         )
     }
 

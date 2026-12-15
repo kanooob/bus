@@ -206,6 +206,7 @@ fun StopPickerModal(
     onToggleFavorite: (String) -> Unit = {},
     onToggleFavoriteWebStop: (IdelisWebStop) -> Unit = {},
     webSuggestions: List<IdelisWebStop> = emptyList(),
+    nearbyWebStops: List<IdelisWebStop> = emptyList(),
     isWebSearching: Boolean = false,
     webSearchErrorMessage: String? = null,
     onRetryWebSearch: () -> Unit = {},
@@ -294,15 +295,21 @@ fun StopPickerModal(
         items.take(5)
     }
 
-    // Système de localisation de l'arrêt de bus le plus proche via recherche officielle idelis.fr
+    // Système de localisation de l'arrêt de bus le plus proche via l'endpoint AJAX autocomplete_byLatLng
     fun findAndSelectNearest(hasPermission: Boolean) {
+        if (!hasPermission) {
+            isLocating = false
+            localLocationError = "Autorisation de localisation requise pour trouver l'arrêt le plus proche."
+            return
+        }
         isLocating = true
         localLocationError = null
         coroutineScope.launch {
-            val freshLoc = if (hasPermission) fetchBestLocation(context) else null
-            val loc = freshLoc ?: userLocation ?: getLastKnownLocation(context) ?: Location("default_pau").apply {
-                latitude = 43.2974
-                longitude = -0.3688
+            val loc = fetchBestLocation(context) ?: userLocation ?: getLastKnownLocation(context)
+            if (loc == null) {
+                isLocating = false
+                localLocationError = "Position GPS indisponible. Vérifiez que la localisation est activée."
+                return@launch
             }
             userLocation = loc
 
@@ -313,56 +320,10 @@ fun StopPickerModal(
                         onDismissRequest()
                     }
                 }
-                return@launch
+            } else {
+                isLocating = false
+                localLocationError = "Recherche géolocalisée indisponible dans cet aperçu."
             }
-
-            // Repli local uniquement si aucun callback ViewModel n'est fourni
-            val requestStops = com.example.data.repository.IdelisRepository.globalDownloadedStopsCache.filter { it.lat != 0.0 && it.lon != 0.0 }
-            val nearestFromRequest = if (requestStops.isNotEmpty()) {
-                requestStops.minByOrNull {
-                    calculateDistanceMeters(loc.latitude, loc.longitude, it.lat, it.lon)
-                }
-            } else null
-
-            val dbGeoStops = stops.filter { it.stopLat != 0.0 && it.stopLon != 0.0 }
-            val nearestFromDb = if (dbGeoStops.isNotEmpty()) {
-                dbGeoStops.minByOrNull {
-                    calculateDistanceMeters(loc.latitude, loc.longitude, it.stopLat, it.stopLon)
-                }
-            } else null
-
-            var chosenStop: GtfsStop? = null
-            var chosenDist = Double.MAX_VALUE
-
-            if (nearestFromRequest != null) {
-                val d = calculateDistanceMeters(loc.latitude, loc.longitude, nearestFromRequest.lat, nearestFromRequest.lon)
-                chosenDist = d
-                chosenStop = GtfsStop(
-                    stopId = "WEB_" + nearestFromRequest.stopName.trim().replace(Regex("[^a-zA-Z0-9]"), "_"),
-                    stopName = nearestFromRequest.stopName,
-                    stopDesc = "Arrêt géolocalisé via requêtes officielles • Ligne ${nearestFromRequest.lineRef}",
-                    parentStation = nearestFromRequest.pole ?: nearestFromRequest.stopName,
-                    stopLat = nearestFromRequest.lat,
-                    stopLon = nearestFromRequest.lon
-                )
-            }
-
-            if (nearestFromDb != null) {
-                val d = calculateDistanceMeters(loc.latitude, loc.longitude, nearestFromDb.stopLat, nearestFromDb.stopLon)
-                if (d < chosenDist) {
-                    chosenDist = d
-                    chosenStop = nearestFromDb
-                }
-            }
-
-            if (chosenStop == null) {
-                chosenStop = stops.firstOrNull() ?: com.example.data.repository.IdelisRepository.DEFAULT_INITIAL_STOP
-            }
-
-            isLocating = false
-            locationFeedback = "Arrêt le plus proche : ${chosenStop.stopName}" + if (chosenDist < 100000) " (${formatDistance(chosenDist)})" else ""
-            onStopSelected(chosenStop)
-            onDismissRequest()
         }
     }
 
@@ -764,7 +725,102 @@ fun StopPickerModal(
                             }
                         }
                     } else {
-                        // CAS 2 : PAS DE RECHERCHE -> Affiche les arrêts mis en favoris par l'utilisateur
+                        // CAS 2 : PAS DE RECHERCHE -> Affiche les arrêts à proximité GPS (si disponibles) puis les favoris
+                        if (nearbyWebStops.isNotEmpty()) {
+                            item(key = "nearby_gps_header") {
+                                Text(
+                                    text = "À PROXIMITÉ (GPS)",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryColor,
+                                        letterSpacing = 0.5.sp
+                                    ),
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                                )
+                            }
+
+                            items(nearbyWebStops, key = { "nearby_${it.pole}_${it.name}" }) { webStop ->
+                                val webStopId = cleanStopIdForWeb(webStop.pole)
+                                val isFav = favoriteStopIds.contains(webStopId)
+                                val isSelected = selectedStop?.stopId == webStopId ||
+                                    selectedStop?.parentStation.equals(webStop.pole, ignoreCase = true)
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isSelected) primaryContainerColor else surfaceColor)
+                                        .clickable {
+                                            onWebStopSelected(webStop)
+                                            onDismissRequest()
+                                        }
+                                        .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+                                        .testTag("nearby_web_stop_${webStop.pole}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) primaryColor else primaryContainerColor),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.NearMe,
+                                                contentDescription = null,
+                                                tint = if (isSelected) onPrimaryColor else onPrimaryContainerColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(10.dp))
+
+                                        Text(
+                                            text = webStop.name,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.Black,
+                                                color = if (isSelected) onPrimaryContainerColor else contentColor
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Sélectionné",
+                                                tint = onPrimaryContainerColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                        }
+
+                                        IconButton(
+                                            onClick = { onToggleFavoriteWebStop(webStop) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("fav_nearby_button_${webStop.pole}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                                contentDescription = if (isFav) "Retirer des favoris" else "Mettre en favori",
+                                                tint = if (isFav) Color(0xFFFFB300) else mutedColor,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (favoriteStops.isNotEmpty()) {
                             item(key = "favorites_header") {
                                 Text(

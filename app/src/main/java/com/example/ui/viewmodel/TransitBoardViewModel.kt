@@ -139,6 +139,7 @@ data class TransitBoardUiState(
     val selectedRouteDetail: com.example.data.model.RouteLineDetail? = null,
     // Autocomplétion et recherche en direct idelis.fr (?type=777)
     val webSuggestions: List<com.example.data.model.IdelisWebStop> = emptyList(),
+    val nearbyWebStops: List<com.example.data.model.IdelisWebStop> = emptyList(),
     val isWebSearching: Boolean = false,
     val webSearchErrorMessage: String? = null,
     val isLocatingNearest: Boolean = false,
@@ -1543,13 +1544,14 @@ class TransitBoardViewModel(
     }
 
     /**
-     * Recherche et sélectionne l'arrêt le plus proche de la position GPS fournie en interrogeant
-     * l'autocomplétion idelis.fr de la même façon qu'une recherche manuelle (avec repli sur quelques mots
-     * et sélection du résultat le plus ressemblant).
+     * Recherche et sélectionne l'arrêt le plus proche de la position GPS fournie
+     * via l'endpoint AJAX interne d'Idelis (`requete=autocomplete_byLatLng`),
+     * puis déclenche `stop_monitoring` pour le pôle sélectionné (ou le premier résultat par défaut).
      */
     fun selectNearestStopAsync(
         userLat: Double,
         userLon: Double,
+        selectedPole: String? = null,
         onResolved: (GtfsStop?, String?) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
@@ -1558,20 +1560,16 @@ class TransitBoardViewModel(
                 val resolution = repository.resolveAndSaveNearestStop(
                     userLat = userLat,
                     userLon = userLon,
-                    fallbackStops = _uiState.value.allStops
+                    selectedPole = selectedPole
                 )
                 if (resolution != null) {
                     selectStop(resolution.stop)
-                    val distLabel = if (resolution.distanceMeters < 1000) {
-                        "${resolution.distanceMeters.toInt()} m"
-                    } else {
-                        String.format(Locale.FRANCE, "%.1f km", resolution.distanceMeters / 1000.0)
-                    }
-                    val feedback = "Arrêt le plus proche : ${resolution.stop.stopName} ($distLabel)"
+                    val feedback = "Arrêt le plus proche : ${resolution.stop.stopName}"
                     _uiState.update {
                         it.copy(
                             isLocatingNearest = false,
-                            nearestStopErrorMessage = null
+                            nearestStopErrorMessage = null,
+                            nearbyWebStops = resolution.nearbyStops
                         )
                     }
                     onResolved(resolution.stop, feedback)
@@ -1579,7 +1577,8 @@ class TransitBoardViewModel(
                     _uiState.update {
                         it.copy(
                             isLocatingNearest = false,
-                            nearestStopErrorMessage = "Aucun arrêt géolocalisé trouvé à proximité. Vérifiez votre connexion."
+                            nearbyWebStops = emptyList(),
+                            nearestStopErrorMessage = "Aucun arrêt trouvé à proximité pour votre position GPS."
                         )
                     }
                     onResolved(null, null)
@@ -1599,30 +1598,6 @@ class TransitBoardViewModel(
                 onResolved(null, null)
             }
         }
-    }
-
-    /**
-     * Sélectionne automatiquement l'arrêt le plus proche de la position GPS fournie.
-     */
-    fun selectNearestStop(userLat: Double, userLon: Double): GtfsStop? {
-        val stops = _uiState.value.allStops
-        if (stops.isEmpty()) return null
-
-        // Calcule la distance de Haversine pour trouver l'arrêt le plus proche
-        val nearest = stops.filter { it.stopLat != 0.0 && it.stopLon != 0.0 }.minByOrNull { stop ->
-            val dLat = Math.toRadians(stop.stopLat - userLat)
-            val dLon = Math.toRadians(stop.stopLon - userLon)
-            val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                    Math.cos(Math.toRadians(userLat)) * Math.cos(Math.toRadians(stop.stopLat)) *
-                    Math.sin(dLon / 2) * Math.sin(dLon / 2)
-            val c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-            6371000.0 * c // distance en mètres
-        } ?: stops.firstOrNull()
-
-        if (nearest != null) {
-            selectStop(nearest)
-        }
-        return nearest
     }
 
     fun setLineFilter(line: String?) {

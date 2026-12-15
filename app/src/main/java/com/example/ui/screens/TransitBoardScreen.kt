@@ -548,6 +548,7 @@ fun TransitBoardScreen(
                 searchQuery = uiState.searchQuery,
                 onSearchQueryChange = { query -> viewModel.updatePickerSearchQuery(query) },
                 webSuggestions = uiState.webSuggestions,
+                nearbyWebStops = uiState.nearbyWebStops,
                 isWebSearching = uiState.isWebSearching,
                 webSearchErrorMessage = uiState.webSearchErrorMessage,
                 onRetryWebSearch = { viewModel.searchWebAutocomplete(uiState.searchQuery) },

@@ -255,16 +255,6 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun calculateDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-            val dLat = Math.toRadians(lat2 - lat1)
-            val dLon = Math.toRadians(lon2 - lon1)
-            val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
-                Math.sin(dLon / 2) * Math.sin(dLon / 2)
-            val c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-            return 6371000.0 * c
-        }
-
         @SuppressLint("MissingPermission")
         private fun getLastKnownLocation(context: Context): Location? {
             val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
@@ -621,34 +611,16 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
             var isMoving = false
             val dynamicLocation = if (isDynamicNearest) getLastKnownLocation(context) else null
 
-            // Option Arrêt le plus proche automatique avec détection de mouvement (affiche le nom réel de l'arrêt, sans emoji épingle)
+            // Option Arrêt le plus proche automatique avec détection de mouvement (résolu via autocomplete_byLatLng)
             if (isDynamicNearest) {
                 val cachedNearestId = IdelisWidgetPreferences.getLastNearestStopId(context, appWidgetId)
                 val cachedNearestName = IdelisWidgetPreferences.getLastNearestStopName(context, appWidgetId)
 
-                if (dynamicLocation != null) {
-                    if (dynamicLocation.hasSpeed() && dynamicLocation.speed > 0.8f) { // ~3 km/h
-                        isMoving = true
-                    }
-                    val requestStops = IdelisRepository.globalDownloadedStopsCache.filter { it.lat != 0.0 && it.lon != 0.0 }
-                    val nearest = if (requestStops.isNotEmpty()) {
-                        requestStops.minByOrNull {
-                            calculateDistanceMeters(dynamicLocation.latitude, dynamicLocation.longitude, it.lat, it.lon)
-                        }
-                    } else null
+                if (dynamicLocation != null && dynamicLocation.hasSpeed() && dynamicLocation.speed > 0.8f) { // ~3 km/h
+                    isMoving = true
+                }
 
-                    if (nearest != null) {
-                        stopName = nearest.stopName.replace("📍", "").trim()
-                        val poleOrName = nearest.pole?.takeIf { it.isNotBlank() } ?: nearest.stopName
-                        stopId = "WEB_" + poleOrName.trim().replace(Regex("[^a-zA-Z0-9]"), "_")
-                    } else if (!cachedNearestId.isNullOrBlank() && !cachedNearestName.isNullOrBlank()) {
-                        stopId = cachedNearestId
-                        stopName = cachedNearestName
-                    } else {
-                        stopId = defaultStop.stopId
-                        stopName = defaultStop.stopName
-                    }
-                } else if (!cachedNearestId.isNullOrBlank() && !cachedNearestName.isNullOrBlank()) {
+                if (!cachedNearestId.isNullOrBlank() && !cachedNearestName.isNullOrBlank()) {
                     stopId = cachedNearestId
                     stopName = cachedNearestName
                 } else {
@@ -746,11 +718,12 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
 
                     var resolvedStopOverride: com.example.data.model.GtfsStop? = null
                     if (isDynamicNearest && dynamicLocation != null) {
-                        val resolved = repository.resolveAndSaveNearestStop(
-                            userLat = dynamicLocation.latitude,
-                            userLon = dynamicLocation.longitude,
-                            fallbackStops = emptyList()
-                        )
+                        val resolved = runCatching {
+                            repository.resolveAndSaveNearestStop(
+                                userLat = dynamicLocation.latitude,
+                                userLon = dynamicLocation.longitude
+                            )
+                        }.getOrNull()
                         if (resolved != null) {
                             resolvedStopOverride = resolved.stop
                             effectiveStopId = resolved.stop.stopId

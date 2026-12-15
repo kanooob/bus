@@ -494,4 +494,96 @@ class IdelisWebScraperTest {
         assertEquals(null, IdelisWebScraperService.extractQuaiLabel("Quai du Gave"))
         assertEquals(null, IdelisWebScraperService.extractQuaiLabel("Pl. d'Espagne"))
     }
+
+    @Test
+    fun testAutocompleteByLatLngHtmlParsing() {
+        val sampleFragment = """
+            <li class="col-12 ui-menu-item btn-light" data-value="Clemenceau" id="ui-id-5" tabindex="-1">
+            <a style="cursor:pointer" class="d-block m-3" data-pole="Clemenceau">  Clemenceau  </a>
+            </li>
+            <li class="col-12 ui-menu-item btn-light" data-value="Bosquet" id="ui-id-6" tabindex="-1">
+            <a style="cursor:pointer" class="d-block m-3" data-pole="Bosquet">Bosquet</a>
+            </li>
+            <li class="col-12 ui-menu-item btn-light" data-value="Clemenceau" id="ui-id-7" tabindex="-1">
+            <a style="cursor:pointer" class="d-block m-3" data-pole="Clemenceau">Doublon</a>
+            </li>
+        """.trimIndent()
+
+        val parsed = service.parseAutocompleteByLatLngHtml(sampleFragment)
+        assertEquals(2, parsed.size)
+        assertEquals("Clemenceau", parsed[0].pole)
+        assertEquals("Clemenceau", parsed[0].name)
+        assertEquals("Bosquet", parsed[1].pole)
+        assertEquals("Bosquet", parsed[1].name)
+    }
+
+    @Test
+    fun testAutocompleteByLatLngHttpRequestHeadersAndFormBody() = kotlinx.coroutines.runBlocking {
+        var capturedUrl: String? = null
+        var capturedMethod: String? = null
+        var capturedContentType: String? = null
+        var capturedUserAgent: String? = null
+        var capturedXRequestedWith: String? = null
+        var capturedReferer: String? = null
+        var capturedOrigin: String? = null
+        val capturedParams = mutableMapOf<String, String>()
+
+        val mockClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedUrl = req.url.toString()
+                capturedMethod = req.method
+                capturedContentType = req.header("Content-Type")
+                capturedUserAgent = req.header("User-Agent")
+                capturedXRequestedWith = req.header("X-Requested-With")
+                capturedReferer = req.header("Referer")
+                capturedOrigin = req.header("Origin")
+                val body = req.body as? okhttp3.FormBody
+                if (body != null) {
+                    for (i in 0 until body.size) {
+                        capturedParams[body.name(i)] = body.value(i)
+                    }
+                }
+                val html = """
+                    <li class="col-12 ui-menu-item btn-light" data-value="Clemenceau" id="ui-id-5" tabindex="-1">
+                    <a style="cursor:pointer" class="d-block m-3" data-pole="Clemenceau">Clemenceau</a>
+                    </li>
+                    <li class="col-12 ui-menu-item btn-light" data-value="Bosquet" id="ui-id-6" tabindex="-1">
+                    <a style="cursor:pointer" class="d-block m-3" data-pole="Bosquet">Bosquet</a>
+                    </li>
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.create(null, html))
+                    .build()
+            }
+            .build()
+
+        val testService = IdelisWebScraperService(client = mockClient)
+        val result = testService.autocompleteByLatLng(43.295492, -0.368481)
+
+        assertTrue(result.isSuccess)
+        assertEquals("https://www.idelis.fr/?type=777", capturedUrl)
+        assertEquals("POST", capturedMethod)
+        assertEquals("application/x-www-form-urlencoded; charset=UTF-8", capturedContentType)
+        assertEquals(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
+            capturedUserAgent
+        )
+        assertEquals("XMLHttpRequest", capturedXRequestedWith)
+        assertEquals("https://www.idelis.fr/", capturedReferer)
+        assertEquals("https://www.idelis.fr", capturedOrigin)
+        assertEquals("autocomplete_byLatLng", capturedParams["requete"])
+        assertEquals("43.295492", capturedParams["requete_val[coords][latitude]"])
+        assertEquals("-0.368481", capturedParams["requete_val[coords][longitude]"])
+
+        val stops = result.getOrThrow()
+        assertEquals(2, stops.size)
+        assertEquals("Clemenceau", stops[0].pole)
+        assertEquals("Clemenceau", stops[0].name)
+        assertEquals("Bosquet", stops[1].pole)
+    }
 }
