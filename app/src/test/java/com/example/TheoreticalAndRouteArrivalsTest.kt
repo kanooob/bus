@@ -626,4 +626,189 @@ class TheoreticalAndRouteArrivalsTest {
         composeTestRule.onNodeWithTag("stop_arrival_time_3", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("stop_arrival_time_4", useUnmergedTree = true).assertIsDisplayed()
     }
+
+    @Test
+    fun `OpenDataCacheManager binary GTFS snapshot and stops cache hydrate without ZIP decompression`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheManager = OpenDataCacheManager(context)
+        cacheManager.clearAll()
+
+        val prevStops = IdelisRepository.globalDownloadedStopsCache
+        val prevServings = IdelisRepository.globalServingsByStopName
+
+        try {
+            val todayCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ)
+            val todayStr = GtfsScheduleIndex.currentDateString(todayCal)
+            val zipBytes = buildGtfsZipBytes(
+                mapOf(
+                    "routes.txt" to """
+                        route_id,route_short_name,route_long_name,route_color,route_text_color
+                        R_F,F,Fébus,F18700,121212
+                    """.trimIndent(),
+                    "stops.txt" to """
+                        stop_id,stop_name
+                        S1,PAU Gare de Pau
+                        S2,Pôle Bosquet
+                        S3,PAU Hôpital F. Mitterrand
+                    """.trimIndent(),
+                    "calendar.txt" to """
+                        service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+                        SRV_ALL,1,1,1,1,1,1,1,20200101,20301231
+                    """.trimIndent(),
+                    "trips.txt" to """
+                        route_id,service_id,trip_id,trip_headsign,direction_id
+                        R_F,SRV_ALL,TRIP_FAST,PAU Hôpital F. Mitterrand,0
+                    """.trimIndent(),
+                    "stop_times.txt" to """
+                        trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                        TRIP_FAST,12:00:00,12:00:00,S1,1
+                        TRIP_FAST,12:06:00,12:06:00,S2,2
+                        TRIP_FAST,12:18:00,12:18:00,S3,3
+                    """.trimIndent()
+                )
+            )
+
+            val builtSnapshot = GtfsScheduleIndex.updateFromZipBytes(zipBytes, todayCal)
+            assertNotNull(builtSnapshot)
+            assertEquals(todayStr, builtSnapshot!!.dateStr)
+
+            // Sauvegarder uniquement le snapshot binaire rapide (sans sauvegarder le ZIP) et le cache arrêts
+            cacheManager.saveGtfsSnapshot(builtSnapshot, savedAtMs = 123456789L)
+            cacheManager.saveStopsByLine(
+                listOf(
+                    com.example.data.remote.StopServing(
+                        timeo = 1,
+                        stopName = "Pôle Bosquet",
+                        pole = "Bosquet",
+                        lineRef = "F",
+                        direction = "PAU Hôpital F. Mitterrand",
+                        sens = 1,
+                        commune = "Pau",
+                        lat = 43.2995,
+                        lon = -0.3668
+                    )
+                ),
+                savedAtMs = 123456789L
+            )
+
+            // Une date différente doit rejeter le snapshot binaire
+            assertNull(cacheManager.loadGtfsSnapshot(expectedDateStr = "19990101"))
+
+            // Réinitialiser la RAM puis hydrater via le repository
+            GtfsScheduleIndex.resetForTesting()
+            IdelisRepository.globalDownloadedStopsCache = emptyList()
+            IdelisRepository.globalServingsByStopName = emptyMap()
+
+            val db = IdelisDatabase.getInstance(context)
+            val prefs = PreferencesManager(context).apply { setUsageStatsEnabled(false) }
+            val repo = IdelisRepository(
+                database = db,
+                appContext = context,
+                preferencesManager = prefs,
+                siriService = fastSiriFailureService(),
+                exploreService = IdelisExploreService(fastExploreClient()),
+                gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
+                webScraperService = IdelisWebScraperService(client = fastExploreClient())
+            )
+            repo.hydrateScheduleAndStopsFromDiskIfNeeded()
+
+            assertNotNull(GtfsScheduleIndex.current)
+            assertEquals(todayStr, GtfsScheduleIndex.current?.dateStr)
+            assertEquals(1, IdelisRepository.globalDownloadedStopsCache.size)
+
+            val deps = GtfsScheduleIndex.getDeparturesForStop("Pôle Bosquet", "Bosquet", todayCal)
+            assertEquals(1, deps.size)
+            assertEquals("12:06:00", deps.first().departureTime)
+
+            val routeDirs = GtfsScheduleIndex.getRouteDirectionsForLine("F")
+            assertEquals(1, routeDirs.size)
+            assertEquals(3, routeDirs.first().stopPatterns.first().size)
+        } finally {
+            cacheManager.clearAll()
+            GtfsScheduleIndex.resetForTesting()
+            IdelisRepository.globalDownloadedStopsCache = prevStops
+            IdelisRepository.globalServingsByStopName = prevServings
+        }
+    }
+
+    @Test
+    fun `OpenDataCacheManager extracts only useful GTFS files once and hydrates without ZIP`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheManager = OpenDataCacheManager(context)
+        val prevStops = IdelisRepository.globalDownloadedStopsCache
+        val prevServings = IdelisRepository.globalServingsByStopName
+        try {
+            cacheManager.clearAll()
+            GtfsScheduleIndex.resetForTesting()
+
+            val zipBytes = buildGtfsZipBytes(
+                mapOf(
+                    "agency.txt" to "agency_id,agency_name,agency_url,agency_timezone\nIDELIS,Idelis,https://www.idelis.fr,Europe/Paris\n",
+                    "shapes.txt" to "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH1,43.2995,-0.3668,1\n",
+                    "routes.txt" to """
+                        route_id,route_short_name,route_long_name,route_color,route_text_color
+                        R_T1,T1,Temporis 1,E50914,FFFFFF
+                    """.trimIndent(),
+                    "stops.txt" to """
+                        stop_id,stop_name
+                        S1,PAU Gare de Pau
+                        S2,Pôle Bosquet
+                    """.trimIndent(),
+                    "calendar.txt" to """
+                        service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+                        SRV_ALL,1,1,1,1,1,1,1,20200101,20301231
+                    """.trimIndent(),
+                    "calendar_dates.txt" to "service_id,date,exception_type\n",
+                    "trips.txt" to """
+                        route_id,service_id,trip_id,trip_headsign,direction_id
+                        R_T1,SRV_ALL,TRIP_T1,Pôle Bosquet,0
+                    """.trimIndent(),
+                    "stop_times.txt" to """
+                        trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                        TRIP_T1,14:10:00,14:10:00,S1,1
+                        TRIP_T1,14:18:00,14:18:00,S2,2
+                    """.trimIndent()
+                )
+            )
+
+            assertTrue(cacheManager.saveGtfsFromZipBytes(zipBytes, savedAtMs = 987654321L))
+            // L'archive ZIP brute ne doit pas rester sur disque
+            assertNull(cacheManager.loadGtfsZipBytes())
+
+            // Seuls les 6 fichiers GTFS utiles doivent exister dans le dossier extrait
+            val extractedEntry = cacheManager.getGtfsExtractedDir()
+            assertNotNull(extractedEntry)
+            val dir = extractedEntry!!.value
+            val extractedNames = dir.listFiles()?.map { it.name }?.toSet().orEmpty()
+            assertTrue(extractedNames.containsAll(setOf("routes.txt", "stops.txt", "trips.txt", "stop_times.txt", "calendar.txt")))
+            assertFalse("shapes.txt ne doit pas être conservé", extractedNames.contains("shapes.txt"))
+            assertFalse("agency.txt ne doit pas être conservé", extractedNames.contains("agency.txt"))
+
+            // Sans snapshot binaire du jour, l'hydratation lit directement les fichiers extraits
+            val db = IdelisDatabase.getInstance(context)
+            val prefs = PreferencesManager(context).apply { setUsageStatsEnabled(false) }
+            val repo = IdelisRepository(
+                database = db,
+                appContext = context,
+                preferencesManager = prefs,
+                siriService = fastSiriFailureService(),
+                exploreService = IdelisExploreService(fastExploreClient()),
+                gtfsDownloadService = GtfsDownloadService(db, fastExploreClient()),
+                webScraperService = IdelisWebScraperService(client = fastExploreClient())
+            )
+            repo.hydrateScheduleAndStopsFromDiskIfNeeded()
+
+            assertNotNull(GtfsScheduleIndex.current)
+            val deps = GtfsScheduleIndex.getDeparturesForStop("Pôle Bosquet", "Bosquet")
+            assertEquals(1, deps.size)
+            assertEquals("14:18:00", deps.first().departureTime)
+            // Et le snapshot binaire du jour a été généré automatiquement pour les lancements suivants
+            assertNotNull(cacheManager.loadGtfsSnapshot())
+        } finally {
+            cacheManager.clearAll()
+            GtfsScheduleIndex.resetForTesting()
+            IdelisRepository.globalDownloadedStopsCache = prevStops
+            IdelisRepository.globalServingsByStopName = prevServings
+        }
+    }
 }

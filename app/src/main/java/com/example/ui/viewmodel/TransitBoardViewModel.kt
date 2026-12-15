@@ -369,9 +369,15 @@ class TransitBoardViewModel(
                     refreshDepartures(isManual = false, forceRefresh = false)
                 }
             }
-            // Différer la décompression GTFS et les tâches secondaires pour laisser le direct s'afficher en priorité
+            // Hydrater immédiatement en arrière-plan (snapshot binaire ~15ms) sans bloquer le direct
+            // afin que les retards et les horaires aux prochains arrêts soient prêts dès l'ouverture.
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.hydrateScheduleAndStopsFromDiskIfNeeded()
+                reenrichCurrentDeparturesInPlace()
+            }
+            // Différer les synchronisations réseau et tâches secondaires pour laisser le direct s'afficher en priorité
             viewModelScope.launch {
-                delay(950L)
+                delay(800L)
                 refreshJob?.join()
                 yield()
                 val cachedRelease = withContext(Dispatchers.IO) {
@@ -386,8 +392,6 @@ class TransitBoardViewModel(
                         }
                     }
                 }
-                repository.hydrateScheduleAndStopsFromDiskIfNeeded()
-                reenrichCurrentDeparturesInPlace()
                 downloadDataOnLaunch()
                 delay(750L)
                 loadComplementaryData(includeTrafficAutoRefresh = true)
@@ -400,7 +404,12 @@ class TransitBoardViewModel(
 
     private suspend fun reenrichCurrentDeparturesInPlace() {
         val snapshot = _uiState.value
-        if (snapshot.departures.isEmpty() && snapshot.notServedEntries.isEmpty()) return
+        if (snapshot.departures.isEmpty() && snapshot.notServedEntries.isEmpty()) {
+            if (snapshot.selectedDepartureForRouteDetail != null) {
+                refreshOpenRouteDetailOffMain(stillLoading = false)
+            }
+            return
+        }
         val computed = withContext(Dispatchers.Default) {
             val reenriched = repository.reenrichDeparturesWithCurrentCaches(snapshot.departures, snapshot.selectedStop)
             val currentFilter = snapshot.selectedLineFilter
@@ -412,19 +421,28 @@ class TransitBoardViewModel(
             val reenrichedNotServed = repository.reenrichNotServedEntriesWithCurrentCaches(snapshot.notServedEntries)
             Triple(reenriched, reenrichedFiltered, reenrichedNotServed)
         }
+        var hasOpenRouteDetail = false
         _uiState.update { current ->
+            hasOpenRouteDetail = current.selectedDepartureForRouteDetail != null
             if (current.departures == snapshot.departures &&
                 current.notServedEntries == snapshot.notServedEntries &&
                 current.selectedLineFilter == snapshot.selectedLineFilter
             ) {
+                val refreshedOpenDep = current.selectedDepartureForRouteDetail?.let { prevOpen ->
+                    computed.first.firstOrNull { it.id == prevOpen.id } ?: prevOpen
+                }
                 current.copy(
                     departures = computed.first,
                     filteredDepartures = computed.second,
-                    notServedEntries = computed.third
+                    notServedEntries = computed.third,
+                    selectedDepartureForRouteDetail = refreshedOpenDep
                 )
             } else {
                 current
             }
+        }
+        if (hasOpenRouteDetail) {
+            refreshOpenRouteDetailOffMain(stillLoading = false)
         }
     }
 

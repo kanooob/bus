@@ -16,8 +16,8 @@ android {
     applicationId = "fr.galaxie.bus"
     minSdk = 24
     targetSdk = 37
-    versionCode = 14
-    versionName = "4.1.0"
+    versionCode = 16
+    versionName = "4.1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

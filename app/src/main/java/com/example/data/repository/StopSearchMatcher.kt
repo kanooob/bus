@@ -35,29 +35,49 @@ object StopSearchMatcher {
         """(?i)\s*[-–]?\s*\bquai[s]?\s+[a-z0-9]+\b|\s*[-–]?\s*\bquai[s]?\b"""
     )
 
+    private val COMBINING_MARKS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val NON_ALNUM_SPACE_REGEX = Regex("""[^a-z0-9]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val QUERY_SPLIT_REGEX = Regex("""[\s\-–/'’(),.:;]+""")
+    private val QUAI_IN_NORM_REGEX = Regex("""\bquai\s+([a-z0-9]+)\b""")
+
+    private val normalizedCommuneCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun isAllAscii(s: String): Boolean {
+        for (i in s.indices) {
+            if (s[i].code >= 128) return false
+        }
+        return true
+    }
+
     fun normalizeForComparison(raw: String): String {
-        val decomposed = Normalizer.normalize(raw, Normalizer.Form.NFD)
-        val withoutAccents = decomposed.replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+        val withoutAccents = if (isAllAscii(raw)) {
+            raw
+        } else {
+            val decomposed = Normalizer.normalize(raw, Normalizer.Form.NFD)
+            COMBINING_MARKS_REGEX.replace(decomposed, "")
+        }
         return withoutAccents
             .lowercase(Locale.ROOT)
-            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
             .trim()
     }
 
     fun stripQuai(raw: String): String {
         return raw.replace(QUAI_SUFFIX_REGEX, " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim(' ', '-', '–', ',', ':')
     }
 
     fun stripLeadingCommune(raw: String, extraCommunes: Collection<String> = emptyList()): String {
-        var stripped = raw.replace(COMMUNE_PREFIX_REGEX, "").trim(' ', '-', '–', ',', ':')
-        if (stripped == raw.trim() && extraCommunes.isNotEmpty()) {
-            val rawNorm = normalizeForComparison(raw)
+        val rawTrimmed = raw.trim()
+        var stripped = rawTrimmed.replace(COMMUNE_PREFIX_REGEX, "").trim(' ', '-', '–', ',', ':')
+        if (stripped == rawTrimmed && extraCommunes.isNotEmpty()) {
+            val rawNorm = normalizeForComparison(rawTrimmed)
             for (commune in extraCommunes) {
-                val cNorm = normalizeForComparison(commune)
+                val cNorm = normalizedCommuneCache.getOrPut(commune) { normalizeForComparison(commune) }
                 if (cNorm.length >= 3 && rawNorm.startsWith("$cNorm ")) {
-                    val trimmedCandidate = raw.trim().drop(commune.trim().length).trim(' ', '-', '–', ',', ':')
+                    val trimmedCandidate = rawTrimmed.drop(commune.trim().length).trim(' ', '-', '–', ',', ':')
                     if (trimmedCandidate.isNotBlank()) {
                         stripped = trimmedCandidate
                         break
@@ -65,7 +85,7 @@ object StopSearchMatcher {
                 }
             }
         }
-        return stripped.ifBlank { raw.trim() }
+        return stripped.ifBlank { rawTrimmed }
     }
 
     fun stripCommuneAndQuai(raw: String, extraCommunes: Collection<String> = emptyList()): String {
@@ -87,7 +107,7 @@ object StopSearchMatcher {
 
         val ordered = LinkedHashMap<String, String>()
         fun addQuery(q: String?) {
-            val clean = q?.replace(Regex("""\s+"""), " ")?.trim(' ', '-', '–', ',', ':', '.')
+            val clean = q?.replace(MULTI_SPACE_REGEX, " ")?.trim(' ', '-', '–', ',', ':', '.')
             if (!clean.isNullOrBlank() && clean.length >= 2) {
                 val key = normalizeForComparison(clean)
                 if (key.isNotBlank() && !ordered.containsKey(key)) {
@@ -108,7 +128,7 @@ object StopSearchMatcher {
         // 2. Extraction de mots significatifs pour le repli "quelques mots"
         val baseForWords = withoutCommuneAndQuai.ifBlank { withoutQuai }.ifBlank { rawTrimmed }
         val rawWords = baseForWords
-            .split(Regex("""[\s\-–/'’(),.:;]+"""))
+            .split(QUERY_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
@@ -222,8 +242,8 @@ object StopSearchMatcher {
         }
 
         // Bonus léger si le même quai est mentionné des deux côtés
-        val targetQuai = Regex("""\bquai\s+([a-z0-9]+)\b""").find(targetFullNorm)?.groupValues?.getOrNull(1)
-        val candQuai = Regex("""\bquai\s+([a-z0-9]+)\b""").find(candFullNorm)?.groupValues?.getOrNull(1)
+        val targetQuai = QUAI_IN_NORM_REGEX.find(targetFullNorm)?.groupValues?.getOrNull(1)
+        val candQuai = QUAI_IN_NORM_REGEX.find(candFullNorm)?.groupValues?.getOrNull(1)
         if (targetQuai != null && targetQuai == candQuai) {
             bonus += 0.05
         }

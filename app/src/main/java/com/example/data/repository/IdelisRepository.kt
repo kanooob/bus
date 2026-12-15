@@ -99,6 +99,15 @@ class IdelisRepository(
 
     init {
         if (appContext != null) {
+            GtfsScheduleIndex.registerSnapshotRebuilder { targetCal ->
+                val cm = cacheManager ?: return@registerSnapshotRebuilder null
+                val entry = cm.getGtfsExtractedDir() ?: return@registerSnapshotRebuilder null
+                val snap = GtfsScheduleIndex.updateFromExtractedDir(entry.value, targetCal)
+                if (snap != null) {
+                    cm.saveGtfsSnapshot(snap, entry.savedAtMs)
+                }
+                snap
+            }
             GtfsScheduleIndex.registerZipBytesProvider {
                 cacheManager?.loadGtfsZipBytes()?.value
             }
@@ -376,16 +385,31 @@ class IdelisRepository(
         private val STOP_ID_SANITIZE_REGEX = Regex("""[^a-zA-Z0-9]""")
         private val LINES_EXTRACT_REGEX = Regex("""Lignes?\s+([A-Za-z0-9,\s]+)""", RegexOption.IGNORE_CASE)
         private val SIMPLE_TIME_REGEX = Regex("""(\d{2}:\d{2})""")
+        private val QUAI_PAREN_SUFFIX_REGEX = Regex("""\s*\(Quai\s+[^)]+\)\s*$""", RegexOption.IGNORE_CASE)
+        private val EXPLICIT_CLOCK_REGEX = Regex("""(\d{1,2})\s*[:hH]\s*(\d{2})""")
         private val DYNAMIC_COLOR_PALETTE = listOf(
             "0085CA", "E4002B", "2E7D32", "8E24AA",
             "0097A7", "E65100", "3949AB", "D81B60",
             "00897B", "5E35B1", "0288D1", "C62828"
         )
 
+        @Volatile
+        private var lastCommunesSourceRef: List<StopServing>? = null
+
+        @Volatile
+        private var cachedDynamicCommunes: Set<String> = emptySet()
+
         fun getDynamicCommunes(): Set<String> {
-            return globalDownloadedStopsCache
-                .mapNotNull { it.commune?.trim()?.takeIf { c -> c.isNotBlank() } }
-                .toSet()
+            val current = globalDownloadedStopsCache
+            if (current === lastCommunesSourceRef) return cachedDynamicCommunes
+            val computed = if (current.isEmpty()) {
+                emptySet()
+            } else {
+                current.mapNotNullTo(HashSet()) { it.commune?.trim()?.takeIf { c -> c.isNotBlank() } }
+            }
+            cachedDynamicCommunes = computed
+            lastCommunesSourceRef = current
+            return computed
         }
 
         fun deterministicColorHex(lineRef: String): String {
@@ -646,7 +670,8 @@ class IdelisRepository(
     }
 
     /**
-     * Charge depuis le disque les caches plus volumineux (arrêts par ligne et archive GTFS ZIP) si absents de la RAM.
+     * Charge depuis le disque les caches plus volumineux (arrêts par ligne et index GTFS rapide) si absents de la RAM.
+     * Utilise en priorité le snapshot binaire pré-indexé du jour (~15ms) avant de décompresser le ZIP GTFS.
      */
     suspend fun hydrateScheduleAndStopsFromDiskIfNeeded() = withContext(Dispatchers.IO) {
         val cm = cacheManager ?: return@withContext
@@ -663,17 +688,31 @@ class IdelisRepository(
                 }
             }
             if (GtfsScheduleIndex.current == null) {
-                cm.loadGtfsZipBytes()?.let { entry ->
-                    val snapshot = GtfsScheduleIndex.updateFromZipBytes(entry.value)
-                    GtfsScheduleIndex.clearCachedZipBytes()
-                    if (snapshot != null) {
-                        if (globalWebPeriod == null) {
-                            globalCurrentPeriod = snapshot.activePeriod
+                val todayStr = GtfsScheduleIndex.currentDateString()
+                val fastEntry = cm.loadGtfsSnapshot(expectedDateStr = todayStr)
+                if (fastEntry != null) {
+                    val snapshot = GtfsScheduleIndex.updateFromSnapshot(fastEntry.value)
+                    if (globalWebPeriod == null) {
+                        globalCurrentPeriod = snapshot.activePeriod
+                    }
+                    if (snapshot.worksNotes.isNotEmpty()) {
+                        globalWorksAlerts = snapshot.worksNotes
+                    }
+                    globalGtfsUpdatedAtMs = fastEntry.savedAtMs
+                } else {
+                    cm.getGtfsExtractedDir()?.let { entry ->
+                        val snapshot = GtfsScheduleIndex.updateFromExtractedDir(entry.value)
+                        GtfsScheduleIndex.clearCachedZipBytes()
+                        if (snapshot != null) {
+                            if (globalWebPeriod == null) {
+                                globalCurrentPeriod = snapshot.activePeriod
+                            }
+                            if (snapshot.worksNotes.isNotEmpty()) {
+                                globalWorksAlerts = snapshot.worksNotes
+                            }
+                            globalGtfsUpdatedAtMs = entry.savedAtMs
+                            cm.saveGtfsSnapshot(snapshot, entry.savedAtMs)
                         }
-                        if (snapshot.worksNotes.isNotEmpty()) {
-                            globalWorksAlerts = snapshot.worksNotes
-                        }
-                        globalGtfsUpdatedAtMs = entry.savedAtMs
                     }
                 }
             }
@@ -1012,8 +1051,9 @@ class IdelisRepository(
                             globalWorksAlerts = snapshot.worksNotes
                         }
                         globalGtfsUpdatedAtMs = savedAtMs
+                        cacheManager?.saveGtfsSnapshot(snapshot, savedAtMs)
                     }
-                    cacheManager?.saveGtfsZipBytes(bytes, savedAtMs)
+                    cacheManager?.saveGtfsFromZipBytes(bytes, savedAtMs)
                 }
             )
             if (report.success) {
@@ -1025,8 +1065,11 @@ class IdelisRepository(
                     globalWorksAlerts = report.detectedWorks
                 }
                 globalGtfsUpdatedAtMs = now
+                GtfsScheduleIndex.current?.let { snap ->
+                    cacheManager?.saveGtfsSnapshot(snap, now)
+                }
                 GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
-                    cacheManager?.saveGtfsZipBytes(bytes, now)
+                    cacheManager?.saveGtfsFromZipBytes(bytes, now)
                 }
                 if (cacheManager != null) {
                     GtfsScheduleIndex.clearCachedZipBytes()
@@ -1088,8 +1131,11 @@ class IdelisRepository(
                                     globalWorksAlerts = works
                                     val now = System.currentTimeMillis()
                                     globalGtfsUpdatedAtMs = now
+                                    GtfsScheduleIndex.current?.let { snap ->
+                                        cacheManager?.saveGtfsSnapshot(snap, now)
+                                    }
                                     GtfsScheduleIndex.getCachedZipBytes()?.let { bytes ->
-                                        cacheManager?.saveGtfsZipBytes(bytes, now)
+                                        cacheManager?.saveGtfsFromZipBytes(bytes, now)
                                     }
                                     if (cacheManager != null) {
                                         GtfsScheduleIndex.clearCachedZipBytes()
@@ -1184,7 +1230,7 @@ class IdelisRepository(
 
             if (dep.isRealTime && !dep.hasRealGtfsMatch && gtfsByLine.isNotEmpty()) {
                 val lineMatches = depAliases.flatMap { alias -> gtfsByLine[alias].orEmpty() }.distinct()
-                val cleanDest = dep.destinationName.replace(Regex("""\s*\(Quai\s+[^)]+\)\s*$""", RegexOption.IGNORE_CASE), "").trim()
+                val cleanDest = dep.destinationName.replace(QUAI_PAREN_SUFFIX_REGEX, "").trim()
                 val depDirNorm = fastNormDir(cleanDest)
                 gtfsDirMatches = if (depDirNorm.isNotEmpty() && lineMatches.isNotEmpty()) {
                     lineMatches.filter {
@@ -1447,6 +1493,14 @@ class IdelisRepository(
             }
         } else null
 
+        // Pré-hydrater les horaires GTFS et arrêts en parallèle du réseau (lecture binaire rapide ~15ms)
+        val heavyHydrateDeferred: Deferred<Unit>? = if (
+            cacheManager != null &&
+            (GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty())
+        ) {
+            repoIoScope.async { hydrateScheduleAndStopsFromDiskIfNeeded() }
+        } else null
+
         val rawWebResult = webDeferred.await()
         val webElapsedMs = System.currentTimeMillis() - webStartMs
         val webTimedOut = rawWebResult == null
@@ -1463,11 +1517,13 @@ class IdelisRepository(
             }
         }
 
-        // Ne déclencher l'hydratation lourde (décompression GTFS) qu'après réception du flux web
-        // ou en repli théorique afin de ne pas concurrencer le premier affichage.
-        val heavyHydrateDeferred: Deferred<Unit>? = if (GtfsScheduleIndex.current == null || globalDownloadedStopsCache.isEmpty()) {
-            repoIoScope.async { hydrateScheduleAndStopsFromDiskIfNeeded() }
-        } else null
+        // Laisser une courte fenêtre (150ms max) au cache binaire GTFS pour que les retards soient prêts
+        // dès le premier affichage sans jamais bloquer si une décompression ZIP complète est nécessaire.
+        if (GtfsScheduleIndex.current == null && heavyHydrateDeferred != null) {
+            withTimeoutOrNull(150L) {
+                heavyHydrateDeferred.await()
+            }
+        }
 
         val realGtfsDepartures = GtfsScheduleIndex.getDeparturesForStop(
             stopName = stop?.stopName ?: "Pôle Bosquet",
@@ -2079,7 +2135,7 @@ class IdelisRepository(
         poleName: String? = null,
         isFromRealGtfs: Boolean = true
     ): List<DepartureComparison> {
-        val parisTz = TimeZone.getTimeZone("Europe/Paris")
+        val parisTz = GtfsScheduleIndex.PARIS_TZ
         val nowCal = Calendar.getInstance(parisTz)
 
         // Conformément à la consigne : n'afficher que les passages temps réel issus de la requête,
@@ -2105,7 +2161,7 @@ class IdelisRepository(
         }
 
         return liveDepartures.mapIndexed { index, dep ->
-            val explicitClockMatch = Regex("""(\d{1,2})\s*[:hH]\s*(\d{2})""").find(dep.timeText.trim())
+            val explicitClockMatch = EXPLICIT_CLOCK_REGEX.find(dep.timeText.trim())
             val expectedCal: Calendar
             val waitMins: Long
             if (explicitClockMatch != null) {

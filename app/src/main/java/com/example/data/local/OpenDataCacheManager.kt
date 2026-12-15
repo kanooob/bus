@@ -2,16 +2,26 @@ package com.example.data.local
 
 import android.content.Context
 import android.util.Log
+import com.example.data.remote.GtfsScheduleIndex
 import com.example.data.remote.OfficialRouteGtfs
 import com.example.data.remote.StopServing
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.zip.ZipInputStream
 
 /**
  * Cache disque léger pour les données de référence Idelis (icônes des lignes, fiches lignes,
- * correspondances d'arrêts et archive GTFS ZIP).
- * Permet un démarrage instantané hors réseau et évite de re-télécharger ces référentiels à chaque ouverture.
+ * correspondances d'arrêts, fichiers GTFS utiles extraits une seule fois et snapshot binaire rapide).
+ * Permet un démarrage instantané hors réseau et évite de re-télécharger ou re-décompresser ces référentiels à chaque ouverture.
  */
 class OpenDataCacheManager(context: Context) {
 
@@ -41,8 +51,11 @@ class OpenDataCacheManager(context: Context) {
     private val iconsFile = File(persistentDir, "line_icons_cache.json")
     private val routesFile = File(persistentDir, "official_routes_cache.json")
     private val stopsFile = File(persistentDir, "stops_by_line_cache.json")
+    private val stopsBinFile = File(persistentDir, "stops_by_line_v1.bin")
+    private val gtfsExtractedDir = File(persistentDir, "gtfs_extracted")
     private val gtfsZipFile = File(persistentDir, "gtfs_latest.zip")
     private val gtfsMetaFile = File(persistentDir, "gtfs_latest_meta.json")
+    private val gtfsSnapshotBinFile = File(persistentDir, "gtfs_snapshot_v1.bin")
     private val lastDeparturesFile = File(persistentDir, "last_departures_cache.json")
 
     private fun resolveReadableFile(primary: File): File? {
@@ -53,6 +66,8 @@ class OpenDataCacheManager(context: Context) {
 
     companion object {
         private const val TAG = "OpenDataCacheManager"
+        private const val STOPS_BIN_MAGIC = 0x53544F50 // "STOP"
+        private const val STOPS_BIN_VERSION = 1
         const val DEFAULT_METADATA_TTL_MS = 24L * 60L * 60L * 1000L // 24 heures
         const val DEFAULT_DEPARTURES_CACHE_TTL_MS = 15L * 60L * 1000L // 15 minutes
     }
@@ -168,7 +183,80 @@ class OpenDataCacheManager(context: Context) {
         writeTextAtomically(routesFile, root.toString())
     }
 
+    private fun DataOutputStream.writeBinString(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        writeInt(bytes.size)
+        write(bytes)
+    }
+
+    private fun DataInputStream.readBinString(): String {
+        val len = readInt()
+        if (len < 0 || len > 8 * 1024 * 1024) {
+            throw IllegalStateException("Invalid binary string length: $len")
+        }
+        if (len == 0) return ""
+        val bytes = ByteArray(len)
+        readFully(bytes)
+        return String(bytes, Charsets.UTF_8)
+    }
+
     fun loadStopsByLine(): CachedEntry<List<StopServing>>? {
+        loadStopsByLineBinary()?.let { return it }
+        val legacy = loadStopsByLineJson() ?: return null
+        // Migration silencieuse vers le format binaire rapide pour les démarrages suivants
+        saveStopsByLineBinary(legacy.value, legacy.savedAtMs)
+        return legacy
+    }
+
+    private fun loadStopsByLineBinary(): CachedEntry<List<StopServing>>? {
+        return try {
+            val file = resolveReadableFile(stopsBinFile) ?: return null
+            FileInputStream(file).use { fis ->
+                DataInputStream(BufferedInputStream(fis, 64 * 1024)).use { dis ->
+                    val magic = dis.readInt()
+                    val version = dis.readInt()
+                    if (magic != STOPS_BIN_MAGIC || version != STOPS_BIN_VERSION) return null
+                    val ts = dis.readLong()
+                    val poolSize = dis.readInt()
+                    if (poolSize < 0 || poolSize > 500_000) return null
+                    val pool = Array(poolSize) { dis.readBinString() }
+                    val count = dis.readInt()
+                    if (count <= 0 || count > 500_000) return null
+                    val list = ArrayList<StopServing>(count)
+                    for (i in 0 until count) {
+                        val timeo = dis.readInt()
+                        val stopName = pool[dis.readInt()]
+                        val poleIdx = dis.readInt()
+                        val lineRef = pool[dis.readInt()]
+                        val direction = pool[dis.readInt()]
+                        val sens = dis.readInt()
+                        val communeIdx = dis.readInt()
+                        val lat = dis.readDouble()
+                        val lon = dis.readDouble()
+                        list.add(
+                            StopServing(
+                                timeo = timeo,
+                                stopName = stopName,
+                                pole = if (poleIdx >= 0) pool[poleIdx] else null,
+                                lineRef = lineRef,
+                                direction = direction,
+                                sens = sens,
+                                commune = if (communeIdx >= 0) pool[communeIdx] else null,
+                                lat = lat,
+                                lon = lon
+                            )
+                        )
+                    }
+                    if (list.isEmpty()) null else CachedEntry(list, ts)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Erreur lecture cache arrêts binaire : ${e.message}")
+            null
+        }
+    }
+
+    private fun loadStopsByLineJson(): CachedEntry<List<StopServing>>? {
         return try {
             val file = resolveReadableFile(stopsFile) ?: return null
             val root = JSONObject(file.readText(Charsets.UTF_8))
@@ -204,27 +292,244 @@ class OpenDataCacheManager(context: Context) {
 
     fun saveStopsByLine(stops: List<StopServing>, savedAtMs: Long = System.currentTimeMillis()) {
         if (stops.isEmpty()) return
-        val arr = JSONArray()
-        for (s in stops) {
-            arr.put(
-                JSONObject().apply {
-                    put("timeo", s.timeo)
-                    put("stopName", s.stopName)
-                    put("pole", s.pole ?: JSONObject.NULL)
-                    put("lineRef", s.lineRef)
-                    put("direction", s.direction)
-                    put("sens", s.sens)
-                    put("commune", s.commune ?: JSONObject.NULL)
-                    put("lat", s.lat)
-                    put("lon", s.lon)
+        saveStopsByLineBinary(stops, savedAtMs)
+    }
+
+    private fun saveStopsByLineBinary(stops: List<StopServing>, savedAtMs: Long) {
+        if (stops.isEmpty()) return
+        synchronized(this) {
+            try {
+                if (!persistentDir.exists()) persistentDir.mkdirs()
+                val poolList = ArrayList<String>(1024)
+                val poolMap = HashMap<String, Int>(1024)
+                fun intern(s: String): Int {
+                    val existing = poolMap[s]
+                    if (existing != null) return existing
+                    val id = poolList.size
+                    poolList.add(s)
+                    poolMap[s] = id
+                    return id
                 }
-            )
+                val records = ArrayList<IntArray>(stops.size)
+                for (s in stops) {
+                    records.add(
+                        intArrayOf(
+                            s.timeo,
+                            intern(s.stopName),
+                            s.pole?.let { intern(it) } ?: -1,
+                            intern(s.lineRef),
+                            intern(s.direction),
+                            s.sens,
+                            s.commune?.let { intern(it) } ?: -1
+                        )
+                    )
+                }
+
+                val tmp = File(persistentDir, "${stopsBinFile.name}.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    DataOutputStream(BufferedOutputStream(fos, 64 * 1024)).use { dos ->
+                        dos.writeInt(STOPS_BIN_MAGIC)
+                        dos.writeInt(STOPS_BIN_VERSION)
+                        dos.writeLong(savedAtMs)
+                        dos.writeInt(poolList.size)
+                        for (str in poolList) {
+                            dos.writeBinString(str)
+                        }
+                        dos.writeInt(stops.size)
+                        for (i in stops.indices) {
+                            val r = records[i]
+                            val s = stops[i]
+                            dos.writeInt(r[0])
+                            dos.writeInt(r[1])
+                            dos.writeInt(r[2])
+                            dos.writeInt(r[3])
+                            dos.writeInt(r[4])
+                            dos.writeInt(r[5])
+                            dos.writeInt(r[6])
+                            dos.writeDouble(s.lat)
+                            dos.writeDouble(s.lon)
+                        }
+                        dos.flush()
+                    }
+                }
+                if (!tmp.renameTo(stopsBinFile)) {
+                    tmp.copyTo(stopsBinFile, overwrite = true)
+                    tmp.delete()
+                }
+                if (stopsFile.exists()) {
+                    stopsFile.delete()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Erreur sauvegarde cache arrêts binaire : ${e.message}")
+            }
         }
-        val root = JSONObject().apply {
-            put("timestamp", savedAtMs)
-            put("stops", arr)
+    }
+
+    fun loadGtfsSnapshot(expectedDateStr: String? = GtfsScheduleIndex.currentDateString()): CachedEntry<GtfsScheduleIndex.Snapshot>? {
+        return try {
+            val file = resolveReadableFile(gtfsSnapshotBinFile) ?: return null
+            FileInputStream(file).use { fis ->
+                DataInputStream(BufferedInputStream(fis, 64 * 1024)).use { dis ->
+                    val ts = dis.readLong()
+                    val snapshot = GtfsScheduleIndex.readSnapshotBinary(dis, expectedDateStr = expectedDateStr)
+                        ?: return null
+                    CachedEntry(snapshot, ts)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Erreur lecture snapshot GTFS rapide : ${e.message}")
+            null
         }
-        writeTextAtomically(stopsFile, root.toString())
+    }
+
+    fun saveGtfsSnapshot(
+        snapshot: GtfsScheduleIndex.Snapshot,
+        savedAtMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(this) {
+            try {
+                if (!persistentDir.exists()) persistentDir.mkdirs()
+                val tmp = File(persistentDir, "${gtfsSnapshotBinFile.name}.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    DataOutputStream(BufferedOutputStream(fos, 64 * 1024)).use { dos ->
+                        dos.writeLong(savedAtMs)
+                        GtfsScheduleIndex.writeSnapshotBinary(snapshot, dos)
+                        dos.flush()
+                    }
+                }
+                if (!tmp.renameTo(gtfsSnapshotBinFile)) {
+                    tmp.copyTo(gtfsSnapshotBinFile, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Erreur sauvegarde snapshot GTFS rapide : ${e.message}")
+            }
+        }
+    }
+
+    private fun isValidExtractedGtfsDir(dir: File): Boolean {
+        if (!dir.exists() || !dir.isDirectory) return false
+        return File(dir, "stops.txt").let { it.exists() && it.length() > 0L } &&
+            File(dir, "trips.txt").let { it.exists() && it.length() > 0L } &&
+            File(dir, "stop_times.txt").let { it.exists() && it.length() > 0L }
+    }
+
+    private fun deleteLegacyGtfsZipFiles() {
+        listOf(persistentDir, legacyCacheDir).forEach { dir ->
+            runCatching {
+                val f = File(dir, gtfsZipFile.name)
+                if (f.exists()) f.delete()
+            }
+        }
+    }
+
+    private fun readGtfsTimestamp(fallbackMs: Long): Long {
+        val metaFile = resolveReadableFile(gtfsMetaFile) ?: return fallbackMs
+        return runCatching {
+            JSONObject(metaFile.readText(Charsets.UTF_8)).optLong("timestamp", fallbackMs)
+        }.getOrDefault(fallbackMs)
+    }
+
+    /**
+     * Retourne le dossier contenant uniquement les fichiers GTFS utiles déjà décompressés.
+     * Si une ancienne archive `gtfs_latest.zip` est présente, la décompresse une seule fois puis la supprime.
+     */
+    fun getGtfsExtractedDir(): CachedEntry<File>? {
+        val direct = when {
+            isValidExtractedGtfsDir(gtfsExtractedDir) -> gtfsExtractedDir
+            File(legacyCacheDir, gtfsExtractedDir.name).let { isValidExtractedGtfsDir(it) } ->
+                File(legacyCacheDir, gtfsExtractedDir.name)
+            else -> null
+        }
+        if (direct != null) {
+            deleteLegacyGtfsZipFiles()
+            val refTime = File(direct, "stop_times.txt").lastModified()
+            return CachedEntry(direct, readGtfsTimestamp(refTime))
+        }
+
+        // Migration unique d'une ancienne archive ZIP vers le dossier extrait léger
+        val legacyZip = resolveReadableFile(gtfsZipFile) ?: return null
+        val bytes = runCatching { legacyZip.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val ts = readGtfsTimestamp(legacyZip.lastModified())
+        return if (saveGtfsFromZipBytes(bytes, ts) && isValidExtractedGtfsDir(gtfsExtractedDir)) {
+            CachedEntry(gtfsExtractedDir, ts)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Décompresse l'archive GTFS en ne conservant sur disque que les 6 fichiers utiles
+     * (`calendar.txt`, `calendar_dates.txt`, `routes.txt`, `stops.txt`, `trips.txt`, `stop_times.txt`),
+     * puis supprime l'archive ZIP brute.
+     */
+    fun saveGtfsFromZipBytes(bytes: ByteArray, savedAtMs: Long = System.currentTimeMillis()): Boolean {
+        if (bytes.isEmpty()) return false
+        return synchronized(this) {
+            val tmpDir = File(persistentDir, "${gtfsExtractedDir.name}.tmp")
+            val oldDir = File(persistentDir, "${gtfsExtractedDir.name}.old")
+            try {
+                if (!persistentDir.exists()) persistentDir.mkdirs()
+                tmpDir.deleteRecursively()
+                oldDir.deleteRecursively()
+                tmpDir.mkdirs()
+
+                val buffer = ByteArray(32 * 1024)
+                var usefulCount = 0
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val fileName = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
+                            if (fileName in GtfsScheduleIndex.USEFUL_GTFS_FILES) {
+                                val outFile = File(tmpDir, fileName)
+                                FileOutputStream(outFile).use { fos ->
+                                    BufferedOutputStream(fos, 32 * 1024).use { bos ->
+                                        while (true) {
+                                            val read = zis.read(buffer)
+                                            if (read <= 0) break
+                                            bos.write(buffer, 0, read)
+                                        }
+                                        bos.flush()
+                                    }
+                                }
+                                usefulCount++
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+
+                if (usefulCount == 0 || !isValidExtractedGtfsDir(tmpDir)) {
+                    tmpDir.deleteRecursively()
+                    return@synchronized false
+                }
+
+                if (gtfsExtractedDir.exists()) {
+                    if (!gtfsExtractedDir.renameTo(oldDir)) {
+                        gtfsExtractedDir.deleteRecursively()
+                    }
+                }
+                if (!tmpDir.renameTo(gtfsExtractedDir)) {
+                    tmpDir.copyRecursively(gtfsExtractedDir, overwrite = true)
+                    tmpDir.deleteRecursively()
+                }
+                oldDir.deleteRecursively()
+
+                val metaJson = JSONObject().apply { put("timestamp", savedAtMs) }.toString()
+                gtfsMetaFile.writeText(metaJson, Charsets.UTF_8)
+                deleteLegacyGtfsZipFiles()
+                true
+            } catch (e: Exception) {
+                tmpDir.deleteRecursively()
+                if (!gtfsExtractedDir.exists() && oldDir.exists()) {
+                    oldDir.renameTo(gtfsExtractedDir)
+                }
+                Log.w(TAG, "Erreur extraction sélective GTFS : ${e.message}")
+                false
+            }
+        }
     }
 
     fun loadGtfsZipBytes(): CachedEntry<ByteArray>? {
@@ -232,12 +537,7 @@ class OpenDataCacheManager(context: Context) {
             val file = resolveReadableFile(gtfsZipFile) ?: return null
             val bytes = file.readBytes()
             if (bytes.isEmpty()) return null
-            val metaFile = resolveReadableFile(gtfsMetaFile)
-            val ts = if (metaFile != null) {
-                JSONObject(metaFile.readText(Charsets.UTF_8)).optLong("timestamp", file.lastModified())
-            } else {
-                file.lastModified()
-            }
+            val ts = readGtfsTimestamp(file.lastModified())
             CachedEntry(bytes, ts)
         } catch (e: Exception) {
             Log.w(TAG, "Erreur lecture cache GTFS ZIP : ${e.message}")
@@ -246,22 +546,7 @@ class OpenDataCacheManager(context: Context) {
     }
 
     fun saveGtfsZipBytes(bytes: ByteArray, savedAtMs: Long = System.currentTimeMillis()) {
-        if (bytes.isEmpty()) return
-        synchronized(this) {
-            try {
-                if (!persistentDir.exists()) persistentDir.mkdirs()
-                val tmp = File(persistentDir, "${gtfsZipFile.name}.tmp")
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(gtfsZipFile)) {
-                    gtfsZipFile.writeBytes(bytes)
-                    tmp.delete()
-                }
-                val metaJson = JSONObject().apply { put("timestamp", savedAtMs) }.toString()
-                gtfsMetaFile.writeText(metaJson, Charsets.UTF_8)
-            } catch (e: Exception) {
-                Log.w(TAG, "Erreur sauvegarde cache GTFS ZIP : ${e.message}")
-            }
-        }
+        saveGtfsFromZipBytes(bytes, savedAtMs)
     }
 
     fun saveDeparturesSnapshot(
@@ -379,15 +664,28 @@ class OpenDataCacheManager(context: Context) {
                 iconsFile.name,
                 routesFile.name,
                 stopsFile.name,
+                stopsBinFile.name,
                 gtfsZipFile.name,
                 gtfsMetaFile.name,
+                gtfsSnapshotBinFile.name,
                 lastDeparturesFile.name
+            )
+            val dirNames = listOf(
+                gtfsExtractedDir.name,
+                "${gtfsExtractedDir.name}.tmp",
+                "${gtfsExtractedDir.name}.old"
             )
             listOf(persistentDir, legacyCacheDir).forEach { dir ->
                 fileNames.forEach { name ->
                     try {
                         val file = File(dir, name)
                         if (file.exists()) file.delete()
+                    } catch (_: Exception) {}
+                }
+                dirNames.forEach { name ->
+                    try {
+                        val subDir = File(dir, name)
+                        if (subDir.exists()) subDir.deleteRecursively()
                     } catch (_: Exception) {}
                 }
             }
