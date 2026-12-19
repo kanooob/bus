@@ -1,0 +1,28 @@
+# Gradle / Android build
+.gradle/
+build/
+app/build/
+*/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+
+# Keystores (ne jamais committer)
+*.keystore
+*.jks
+keystore.properties
+
+# Sorties
+*.apk
+*.aab
+*.ap_
+output.json
+
+# Divers
+.DS_Store
+.env
