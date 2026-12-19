@@ -16,8 +16,8 @@ android {
     applicationId = "fr.galaxie.bus"
     minSdk = 24
     targetSdk = 37
-    versionCode = 16
-    versionName = "4.1.2"
+    versionCode = 17
+    versionName = "4.2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -63,7 +63,12 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { it.maxHeapSize = "1536m" }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

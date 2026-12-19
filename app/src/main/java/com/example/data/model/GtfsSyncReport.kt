@@ -15,5 +15,6 @@ data class GtfsSyncReport(
     val success: Boolean = true,
     val errorMessage: String? = null,
     val sourceUsed: String = "Direct",
-    val usedWaybackFallback: Boolean = false
+    val usedWaybackFallback: Boolean = false,
+    val archiveTimestamp: String? = null
 )

@@ -8,6 +8,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -49,12 +50,47 @@ class WaybackGtfsFetcher(
         const val LEGACY_IDELIS_GTFS_URL =
             "https://opendata.idelis.fr/?file=GTFS_MultiRoutes/Data.GTFS.zip"
 
+        const val MAX_JSON_BYTES = 2L * 1024L * 1024L // 2 Mo max
+        const val MAX_GTFS_ZIP_BYTES = 60L * 1024L * 1024L // 60 Mo max
+
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                val location = response.header("Location")
+                if (response.isRedirect && !location.isNullOrBlank()) {
+                    val fromHttps = response.request.url.isHttps
+                    val resolved = response.request.url.resolve(location)
+                    if (fromHttps && (resolved == null || !resolved.isHttps)) {
+                        response.close()
+                        throw SecurityException("Redirection HTTPS vers HTTP refusée pour le téléchargement GTFS.")
+                    }
+                }
+                response
+            }
             .build()
+
+        fun formatWaybackTimestamp(rawTimestamp: String?): String? {
+            val digits = rawTimestamp?.filter { it.isDigit() }?.takeIf { it.length >= 8 } ?: return null
+            val year = digits.substring(0, 4)
+            val month = digits.substring(4, 6)
+            val day = digits.substring(6, 8)
+            return if (digits.length >= 12) {
+                val hour = digits.substring(8, 10)
+                val minute = digits.substring(10, 12)
+                "$day/$month/$year $hour:$minute"
+            } else {
+                "$day/$month/$year"
+            }
+        }
+
+        private fun extractTimestampFromWaybackUrl(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            return Regex("/web/(\\d{8,14})(?:id_)?/").find(url)?.groupValues?.getOrNull(1)
+        }
 
         /**
          * Extrait l'URL directe de téléchargement du fichier `gtfs.zip` depuis le JSON Explore v2.1
@@ -180,8 +216,32 @@ class WaybackGtfsFetcher(
 
     private data class ResolvedZipDownload(
         val bytes: ByteArray,
-        val resolvedSourceUrl: String
+        val resolvedSourceUrl: String,
+        val archiveTimestamp: String? = null
     )
+
+    private fun readBoundedBytes(body: okhttp3.ResponseBody?, maxBytes: Long): ByteArray {
+        if (body == null) return ByteArray(0)
+        val declaredLength = body.contentLength()
+        if (declaredLength > maxBytes) {
+            throw InvalidServerResponseException("Réponse serveur trop volumineuse (${declaredLength / 1024} Ko > ${maxBytes / 1024} Ko).")
+        }
+        val out = ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw InvalidServerResponseException("Réponse serveur dépassant la limite autorisée (${maxBytes / (1024 * 1024)} Mo).")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
 
     fun fetchGtfsZip(
         primaryUrl: String,
@@ -244,14 +304,17 @@ class WaybackGtfsFetcher(
                 "$base/2/$candidate"
             )
             for (latestUrl in latestRedirectUrls) {
-                val latestRes = downloadValidZip(latestUrl)
+                val latestRes = downloadValidZipOrCatalog(latestUrl, mutableListOf())
                 if (latestRes.isSuccess) {
-                    Log.i(TAG, "GTFS téléchargé via dernier instantané Wayback Machine : $latestUrl")
+                    val resolved = latestRes.getOrThrow()
+                    Log.i(TAG, "GTFS téléchargé via dernier instantané Wayback Machine")
                     return Result.success(
                         GtfsZipDownloadResult(
-                            bytes = latestRes.getOrThrow(),
-                            sourceUrl = latestUrl,
-                            usedWaybackMachine = true
+                            bytes = resolved.bytes,
+                            sourceUrl = resolved.resolvedSourceUrl,
+                            usedWaybackMachine = true,
+                            archiveTimestamp = resolved.archiveTimestamp
+                                ?: extractTimestampFromWaybackUrl(resolved.resolvedSourceUrl)
                         )
                     )
                 } else {
@@ -290,7 +353,7 @@ class WaybackGtfsFetcher(
                 if (!res.isSuccessful) {
                     return Result.failure(HttpStatusException(res.code, res.message))
                 }
-                res.body?.string().orEmpty()
+                readBoundedBytes(res.body, MAX_JSON_BYTES).toString(Charsets.UTF_8)
             }
             if (jsonStr.isBlank()) {
                 return Result.failure(InvalidServerResponseException("Réponse Availability vide"))
@@ -355,7 +418,7 @@ class WaybackGtfsFetcher(
                 if (!res.isSuccessful) {
                     return Result.failure(HttpStatusException(res.code, res.message))
                 }
-                res.body?.string().orEmpty()
+                readBoundedBytes(res.body, MAX_JSON_BYTES).toString(Charsets.UTF_8)
             }
             if (jsonStr.isBlank()) {
                 return Result.failure(InvalidServerResponseException("Réponse CDX vide"))
@@ -416,18 +479,25 @@ class WaybackGtfsFetcher(
                 .addHeader("User-Agent", userAgent())
                 .build()
 
-            val bytes = okHttpClient.newCall(request).execute().use { response ->
+            val (bytes, finalUrl) = okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return Result.failure(HttpStatusException(response.code, response.message))
                 }
-                response.body?.bytes()
+                val content = readBoundedBytes(response.body, MAX_GTFS_ZIP_BYTES)
+                content to response.request.url.toString()
             }
 
-            if (bytes == null || bytes.isEmpty()) {
+            if (bytes.isEmpty()) {
                 return Result.failure(InvalidServerResponseException("Archive GTFS reçue vide"))
             }
             if (isValidGtfsZip(bytes)) {
-                return Result.success(ResolvedZipDownload(bytes = bytes, resolvedSourceUrl = url))
+                return Result.success(
+                    ResolvedZipDownload(
+                        bytes = bytes,
+                        resolvedSourceUrl = url,
+                        archiveTimestamp = extractTimestampFromWaybackUrl(finalUrl)
+                    )
+                )
             }
 
             val text = bytes.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF").trim()
@@ -443,19 +513,25 @@ class WaybackGtfsFetcher(
                         .addHeader("User-Agent", userAgent())
                         .build()
 
-                    val zipBytes = okHttpClient.newCall(zipReq).execute().use { zipRes ->
+                    val (zipBytes, finalZipUrl) = okHttpClient.newCall(zipReq).execute().use { zipRes ->
                         if (!zipRes.isSuccessful) {
                             return Result.failure(HttpStatusException(zipRes.code, zipRes.message))
                         }
-                        zipRes.body?.bytes()
+                        readBoundedBytes(zipRes.body, MAX_GTFS_ZIP_BYTES) to zipRes.request.url.toString()
                     }
-                    if (zipBytes == null || zipBytes.isEmpty()) {
+                    if (zipBytes.isEmpty()) {
                         return Result.failure(InvalidServerResponseException("Archive gtfs.zip reçue vide"))
                     }
                     if (!isValidGtfsZip(zipBytes)) {
                         return Result.failure(InvalidServerResponseException("Archive GTFS reçue corrompue ou invalide (pas un ZIP GTFS)."))
                     }
-                    return Result.success(ResolvedZipDownload(bytes = zipBytes, resolvedSourceUrl = extractedZipUrl))
+                    return Result.success(
+                        ResolvedZipDownload(
+                            bytes = zipBytes,
+                            resolvedSourceUrl = extractedZipUrl,
+                            archiveTimestamp = extractTimestampFromWaybackUrl(finalZipUrl)
+                        )
+                    )
                 }
             }
 

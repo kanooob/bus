@@ -27,6 +27,7 @@ import com.example.data.local.IdelisDatabase
 import com.example.data.local.PreferencesManager
 import com.example.data.model.DepartureComparison
 import com.example.data.model.DepartureStatus
+import com.example.data.remote.LocationFreshnessHelper
 import com.example.data.remote.NetworkErrorHelper
 import com.example.data.remote.NetworkErrorHelper.rethrowIfCancellation
 import com.example.data.remote.NotificationChannels
@@ -38,6 +39,9 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class IdelisAppWidgetProvider : AppWidgetProvider() {
 
@@ -46,6 +50,35 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
         const val ACTION_CYCLE_FAVORITE_STOP = "com.example.ui.widget.ACTION_CYCLE_FAVORITE_STOP"
         const val EXTRA_STOP_ID = "EXTRA_STOP_ID"
         const val EXTRA_STOP_NAME = "EXTRA_STOP_NAME"
+        const val MIN_REFRESH_INTERVAL_MS = 2_000L
+        const val RETRY_BACKOFF_MS = 2 * 60_000L
+        private val lastActionElapsedByWidget = ConcurrentHashMap<String, Long>()
+
+        internal fun shouldAllowWidgetAction(
+            action: String,
+            appWidgetId: Int,
+            nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+            minIntervalMs: Long = MIN_REFRESH_INTERVAL_MS
+        ): Boolean {
+            val key = "${action}_$appWidgetId"
+            val prev = lastActionElapsedByWidget[key]
+            if (prev != null && nowElapsedMs >= prev && (nowElapsedMs - prev) < minIntervalMs) {
+                return false
+            }
+            lastActionElapsedByWidget[key] = nowElapsedMs
+            return true
+        }
+
+        internal fun resetRateLimitForTests() {
+            lastActionElapsedByWidget.clear()
+        }
+
+        private fun isKnownAppWidgetId(context: Context, appWidgetId: Int): Boolean {
+            if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return false
+            val manager = AppWidgetManager.getInstance(context)
+            val knownIds = manager.getAppWidgetIds(ComponentName(context, IdelisAppWidgetProvider::class.java))
+            return knownIds.contains(appWidgetId)
+        }
 
         internal data class RowIds(
             val rowId: Int,
@@ -266,19 +299,17 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                 add(LocationManager.NETWORK_PROVIDER)
                 add(LocationManager.PASSIVE_PROVIDER)
             }
-            var best: Location? = null
+            val candidates = mutableListOf<Location>()
             for (provider in providers) {
                 try {
                     if (locationManager.isProviderEnabled(provider)) {
                         val loc = locationManager.getLastKnownLocation(provider)
-                        if (loc != null && (best == null || loc.time > best.time)) {
-                            best = loc
-                        }
+                        if (loc != null) candidates.add(loc)
                     }
                 } catch (_: SecurityException) {}
                 catch (_: IllegalArgumentException) {}
             }
-            return best
+            return LocationFreshnessHelper.pickBestRecentLocation(candidates)
         }
 
         private fun buildBadgeMap(
@@ -593,7 +624,8 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
             postSilentNotification: Boolean = false,
             isManualTap: Boolean = false,
-            optionsOverride: Bundle? = null
+            optionsOverride: Bundle? = null,
+            onComplete: (() -> Unit)? = null
         ) {
             val prefs = PreferencesManager(context)
             val config = IdelisWidgetPreferences.getWidgetConfig(context, appWidgetId)
@@ -609,7 +641,10 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                 ?: defaultStop.stopName
 
             var isMoving = false
-            val dynamicLocation = if (isDynamicNearest) getLastKnownLocation(context) else null
+            val rawDynamicLocation = if (isDynamicNearest) getLastKnownLocation(context) else null
+            val locationEval = rawDynamicLocation?.let { LocationFreshnessHelper.evaluate(it) }
+            val dynamicLocation = if (locationEval?.isUsable == true) rawDynamicLocation else null
+            val locationIsStale = isDynamicNearest && rawDynamicLocation != null && locationEval?.isUsable == false
 
             // Option Arrêt le plus proche automatique avec détection de mouvement (résolu via autocomplete_byLatLng)
             if (isDynamicNearest) {
@@ -758,10 +793,10 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                     )
 
                     val updatedTimeStr = timeFormat.format(Date())
-                    effectiveStatus = if (isMoving) {
-                        "En mouvement ⚡ • $updatedTimeStr$filterBadge"
-                    } else {
-                        "Temps réel • $updatedTimeStr$filterBadge"
+                    effectiveStatus = when {
+                        isMoving -> "En mouvement ⚡ • $updatedTimeStr$filterBadge"
+                        locationIsStale -> "Position ancienne • $updatedTimeStr$filterBadge"
+                        else -> "Temps réel • $updatedTimeStr$filterBadge"
                     }
 
                     val departuresResult = repository.getDeparturesForStop(
@@ -858,8 +893,10 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                         )
                     }
 
-                    // Planifier le prochain rafraîchissement selon les réglages utilisateur
-                    val intervalMs = if (isDynamicNearest) {
+                    // Planifier le prochain rafraîchissement (backoff rapide en cas d'erreur)
+                    val intervalMs = if (departuresResult.isError) {
+                        RETRY_BACKOFF_MS
+                    } else if (isDynamicNearest) {
                         val locFreq = prefs.getWidgetLocationFrequency()
                         if (locFreq.intervalMinutes > 0) locFreq.intervalMinutes * 60_000L else 0L
                     } else {
@@ -912,22 +949,37 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                             maxRows = maxRows
                         )
                     }
+                    // Replanifier un nouvel essai en cas d'échec inattendu
+                    scheduleFastRefresh(context, appWidgetId, RETRY_BACKOFF_MS)
                 } finally {
                     if (notifStarted) {
                         WidgetUpdateNotifier.finishWidgetRefreshing(context)
                     }
+                    onComplete?.invoke()
                 }
             }
         }
 
-        private fun cycleFavoriteStopForWidget(context: Context, appWidgetId: Int) {
+        private fun cycleFavoriteStopForWidget(
+            context: Context,
+            appWidgetId: Int,
+            onComplete: (() -> Unit)? = null
+        ) {
             CoroutineScope(Dispatchers.IO).launch {
+                var delegatedToUpdate = false
                 try {
                     val prefs = PreferencesManager(context)
                     val favoriteIds = prefs.getFavoriteStopIds().sorted()
                     if (favoriteIds.isEmpty()) {
                         val appWidgetManager = AppWidgetManager.getInstance(context)
-                        updateAppWidget(context, appWidgetManager, appWidgetId, postSilentNotification = false)
+                        delegatedToUpdate = true
+                        updateAppWidget(
+                            context = context,
+                            appWidgetManager = appWidgetManager,
+                            appWidgetId = appWidgetId,
+                            postSilentNotification = false,
+                            onComplete = onComplete
+                        )
                         return@launch
                     }
 
@@ -1001,15 +1053,22 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                     IdelisWidgetPreferences.clearWidgetDeparturesSnapshot(context, appWidgetId)
                     IdelisWidgetPreferences.saveWidgetConfig(context, nextConfig)
                     val appWidgetManager = AppWidgetManager.getInstance(context)
+                    delegatedToUpdate = true
                     updateAppWidget(
                         context = context,
                         appWidgetManager = appWidgetManager,
                         appWidgetId = appWidgetId,
                         postSilentNotification = false,
-                        isManualTap = true
+                        isManualTap = true,
+                        onComplete = onComplete
                     )
                 } catch (e: Exception) {
                     e.rethrowIfCancellation()
+                    scheduleFastRefresh(context, appWidgetId, RETRY_BACKOFF_MS)
+                } finally {
+                    if (!delegatedToUpdate) {
+                        onComplete?.invoke()
+                    }
                 }
             }
         }
@@ -1077,8 +1136,23 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         NotificationChannels.ensureAllChannels(context)
+        if (appWidgetIds.isEmpty()) return
+        val pendingResult = goAsync()
+        val remaining = AtomicInteger(appWidgetIds.size)
+        val finished = AtomicBoolean(false)
+        val completeOne = {
+            if (remaining.decrementAndGet() <= 0 && finished.compareAndSet(false, true)) {
+                runCatching { pendingResult?.finish() }
+            }
+        }
         for (appWidgetId in appWidgetIds) {
-            updateAppWidget(context, appWidgetManager, appWidgetId, postSilentNotification = true)
+            updateAppWidget(
+                context = context,
+                appWidgetManager = appWidgetManager,
+                appWidgetId = appWidgetId,
+                postSilentNotification = true,
+                onComplete = completeOne
+            )
         }
     }
 
@@ -1089,12 +1163,19 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val pendingResult = goAsync()
+        val finished = AtomicBoolean(false)
         updateAppWidget(
             context = context,
             appWidgetManager = appWidgetManager,
             appWidgetId = appWidgetId,
             postSilentNotification = false,
-            optionsOverride = newOptions
+            optionsOverride = newOptions,
+            onComplete = {
+                if (finished.compareAndSet(false, true)) {
+                    runCatching { pendingResult?.finish() }
+                }
+            }
         )
     }
 
@@ -1115,25 +1196,49 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                     AppWidgetManager.EXTRA_APPWIDGET_ID,
                     AppWidgetManager.INVALID_APPWIDGET_ID
                 )
-                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    val appWidgetManager = AppWidgetManager.getInstance(context)
-                    updateAppWidget(
-                        context = context,
-                        appWidgetManager = appWidgetManager,
-                        appWidgetId = appWidgetId,
-                        postSilentNotification = true,
-                        isManualTap = true
-                    )
-                }
+                // Rejeter les intents forgés ou les widgets inconnus
+                val pkg = intent.`package`
+                if (pkg != null && pkg != context.packageName) return
+                if (!isKnownAppWidgetId(context, appWidgetId)) return
+                if (!shouldAllowWidgetAction(ACTION_REFRESH_WIDGET, appWidgetId)) return
+
+                val pendingResult = goAsync()
+                val finished = AtomicBoolean(false)
+                val appWidgetManager = AppWidgetManager.getInstance(context)
+                updateAppWidget(
+                    context = context,
+                    appWidgetManager = appWidgetManager,
+                    appWidgetId = appWidgetId,
+                    postSilentNotification = true,
+                    isManualTap = true,
+                    onComplete = {
+                        if (finished.compareAndSet(false, true)) {
+                            runCatching { pendingResult?.finish() }
+                        }
+                    }
+                )
             }
             ACTION_CYCLE_FAVORITE_STOP -> {
                 val appWidgetId = intent.getIntExtra(
                     AppWidgetManager.EXTRA_APPWIDGET_ID,
                     AppWidgetManager.INVALID_APPWIDGET_ID
                 )
-                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    cycleFavoriteStopForWidget(context, appWidgetId)
-                }
+                val pkg = intent.`package`
+                if (pkg != null && pkg != context.packageName) return
+                if (!isKnownAppWidgetId(context, appWidgetId)) return
+                if (!shouldAllowWidgetAction(ACTION_CYCLE_FAVORITE_STOP, appWidgetId)) return
+
+                val pendingResult = goAsync()
+                val finished = AtomicBoolean(false)
+                cycleFavoriteStopForWidget(
+                    context = context,
+                    appWidgetId = appWidgetId,
+                    onComplete = {
+                        if (finished.compareAndSet(false, true)) {
+                            runCatching { pendingResult?.finish() }
+                        }
+                    }
+                )
             }
         }
     }

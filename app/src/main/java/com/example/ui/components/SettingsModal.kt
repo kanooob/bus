@@ -113,6 +113,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,6 +139,7 @@ import com.example.data.remote.AppUpdateNotifier
 import com.example.data.remote.AppUpdateState
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.NotificationChannels
+import com.example.data.remote.WaybackGtfsFetcher
 import com.example.data.remote.formatReleaseNotesForDisplay
 import com.example.ui.recap.RecapShareImageGenerator
 import com.example.ui.recap.parseComposeColor
@@ -721,15 +725,25 @@ fun SettingsModal(
                                                             } else if (gtfsReport != null) {
                                                                 Text(
                                                                     text = if (gtfsReport.success) {
-                                                                        val suffix = if (gtfsReport.usedWaybackFallback) " (Wayback Machine)" else ""
+                                                                        val suffix = if (gtfsReport.usedWaybackFallback) {
+                                                                            val dateStr = WaybackGtfsFetcher.formatWaybackTimestamp(gtfsReport.archiveTimestamp)
+                                                                            if (dateStr != null) " (Wayback Machine • $dateStr)" else " (Wayback Machine)"
+                                                                        } else {
+                                                                            ""
+                                                                        }
                                                                         "✓ ${gtfsReport.stopsCount} arrêts • ${gtfsReport.routesCount} lignes$suffix"
                                                                     } else {
                                                                         "⚠ ${gtfsReport.errorMessage}"
                                                                     },
                                                                     style = MaterialTheme.typography.bodySmall.copy(
-                                                                        color = if (gtfsReport.success) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                                                                        color = if (gtfsReport.success) {
+                                                                            if (isDarkTheme) Color(0xFF4ADE80) else Color(0xFF2E7D32)
+                                                                        } else {
+                                                                            MaterialTheme.colorScheme.error
+                                                                        },
                                                                         fontWeight = FontWeight.SemiBold
-                                                                    )
+                                                                    ),
+                                                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                                                                 )
                                                             }
                                                         }

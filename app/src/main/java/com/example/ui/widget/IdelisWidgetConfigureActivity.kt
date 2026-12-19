@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -103,7 +104,14 @@ import com.example.data.model.PrimaryColorMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WidgetLocationFrequency
 import com.example.data.model.WidgetRefreshFrequency
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import com.example.data.remote.GtfsScheduleIndex
+import com.example.data.remote.LocationFreshnessHelper
 import com.example.data.remote.NetworkErrorHelper
 import com.example.data.remote.NetworkErrorHelper.rethrowIfCancellation
 import com.example.data.remote.StopServing
@@ -138,24 +146,11 @@ class IdelisWidgetConfigureActivity : ComponentActivity() {
             return
         }
 
-        // Initialisation par défaut si le widget vient d'être ajouté
-        if (!IdelisWidgetPreferences.isWidgetConfigured(this, appWidgetId)) {
-            val defaultStop = GtfsDatabaseSeeder.INITIAL_STOPS.first()
-            IdelisWidgetPreferences.saveWidgetStop(
-                context = this,
-                appWidgetId = appWidgetId,
-                stopId = defaultStop.stopId,
-                stopName = defaultStop.stopName,
-                stopDesc = defaultStop.stopDesc ?: ""
-            )
-            val appWidgetManager = AppWidgetManager.getInstance(this)
-            IdelisAppWidgetProvider.updateAppWidget(this, appWidgetManager, appWidgetId)
-        }
-
         val defaultResult = Intent().apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
         }
-        setResult(Activity.RESULT_OK, defaultResult)
+        // Ne pas sauvegarder ni valider la configuration tant que l'utilisateur n'a pas confirmé explicitement
+        setResult(Activity.RESULT_CANCELED, defaultResult)
 
         val prefs = PreferencesManager(this)
         val themeMode = prefs.getThemeMode()
@@ -181,7 +176,7 @@ class IdelisWidgetConfigureActivity : ComponentActivity() {
                         val resultValue = Intent().apply {
                             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                         }
-                        setResult(Activity.RESULT_OK, resultValue)
+                        setResult(Activity.RESULT_CANCELED, resultValue)
                         finish()
                     }
                 )
@@ -223,6 +218,12 @@ private fun hasLocationPermission(context: Context): Boolean {
     val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
     return fine || coarse
+}
+
+private fun hasBackgroundLocationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -285,6 +286,8 @@ fun WidgetConfigureScreen(
     var webSearchErrorMessage by remember { mutableStateOf<String?>(null) }
     var webSearchRetryKey by remember { mutableIntStateOf(0) }
     var hasLocPerm by remember { mutableStateOf(hasLocationPermission(context)) }
+    var hasBgLocPerm by remember { mutableStateOf(hasBackgroundLocationPermission(context)) }
+    var bgLocDenied by remember { mutableStateOf(false) }
     var officialRouteLines by remember {
         mutableStateOf(IdelisRepository.globalOfficialRoutesMap.values.map { it.lineCode })
     }
@@ -293,10 +296,18 @@ fun WidgetConfigureScreen(
     }
     var resolvedTargetStop by remember(appWidgetId) { mutableStateOf(selectedStop) }
 
+    val bgLocPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasBgLocPerm = granted || hasBackgroundLocationPermission(context)
+        bgLocDenied = !hasBgLocPerm
+    }
+
     val locPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasLocPerm = hasLocationPermission(context)
+        hasBgLocPerm = hasBackgroundLocationPermission(context)
     }
 
     // Chargement initial des arrêts et lignes commerciales du réseau (Room + cache disque + OpenData)
@@ -395,11 +406,11 @@ fun WidgetConfigureScreen(
                 if (widgetConfig.isDynamicNearest) {
                     val lastLoc = if (hasLocPerm) {
                         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
-                        listOf(
+                        val candidates = listOf(
                             android.location.LocationManager.GPS_PROVIDER,
                             android.location.LocationManager.NETWORK_PROVIDER,
                             android.location.LocationManager.PASSIVE_PROVIDER
-                        ).firstNotNullOfOrNull { provider ->
+                        ).mapNotNull { provider ->
                             try {
                                 lm?.getLastKnownLocation(provider)
                             } catch (_: SecurityException) {
@@ -408,6 +419,8 @@ fun WidgetConfigureScreen(
                                 null
                             }
                         }
+                        LocationFreshnessHelper.pickBestRecentLocation(candidates)
+                            ?.takeIf { LocationFreshnessHelper.isLocationFreshAndAccurate(it) }
                     } else null
 
                     val resolved = if (lastLoc != null) {
@@ -847,7 +860,10 @@ fun WidgetConfigureScreen(
                                                     )
                                                 )
                                             },
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("widget_request_location_button"),
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
                                             Icon(
@@ -857,6 +873,39 @@ fun WidgetConfigureScreen(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Autoriser la localisation pour le GPS", fontSize = 12.sp)
+                                        }
+                                    } else if (widgetConfig.isDynamicNearest && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBgLocPerm) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(
+                                            text = if (bgLocDenied) {
+                                                "Localisation en arrière-plan refusée : le widget ne pourra pas actualiser l'arrêt le plus proche lorsque l'application est fermée."
+                                            } else {
+                                                "Pour mettre à jour l'arrêt le plus proche lorsque l'application est fermée, autorisez la localisation en arrière-plan (« Toujours »)."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (bgLocDenied) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                                .testTag("widget_background_location_rationale")
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                bgLocPermissionLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("widget_request_bg_location_button"),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LocationOn,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Autoriser en arrière-plan", fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -940,7 +989,8 @@ fun WidgetConfigureScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.errorContainer)
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
-                                        .testTag("widget_search_error"),
+                                        .testTag("widget_search_error")
+                                        .semantics { liveRegion = LiveRegionMode.Polite },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -1522,13 +1572,15 @@ private fun WidgetMenuTabButton(
     val bg = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
 
+    val isTabSelected = selected
     Row(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .semantics { this.selected = isTabSelected }
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1561,8 +1613,10 @@ private fun WidgetStopRowCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .semantics { this.selected = isSelected }
+            .clickable(role = Role.Button, onClick = onClick)
             .testTag(testTag),
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
@@ -1665,7 +1719,8 @@ private fun WidgetSettingsGroup(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = title.uppercase(Locale.FRANCE),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.semantics { heading() }
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))

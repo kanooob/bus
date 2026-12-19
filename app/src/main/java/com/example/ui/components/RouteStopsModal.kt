@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -193,10 +196,10 @@ fun RouteStopsModal(
     }
     val statusColor = when {
         !routeDetail.isRealTime -> textSecondaryColor
-        displayedDelayMinutes > 0 -> Color(0xFFD32F2F)
-        displayedDelayMinutes < 0 -> Color(0xFF0288D1)
+        displayedDelayMinutes > 0 -> if (isDarkTheme) Color(0xFFF87171) else Color(0xFFD32F2F)
+        displayedDelayMinutes < 0 -> if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0288D1)
         routeDetail.isDelayIndeterminate -> textSecondaryColor
-        else -> Color(0xFF2E7D32)
+        else -> if (isDarkTheme) Color(0xFF4ADE80) else Color(0xFF2E7D32)
     }
 
     Surface(
@@ -598,6 +601,7 @@ fun RouteStopsModal(
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(MaterialTheme.colorScheme.errorContainer)
                                     .padding(16.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite }
                                     .testTag("route_stops_error"),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)

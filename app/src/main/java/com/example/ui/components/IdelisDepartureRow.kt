@@ -24,6 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,7 +100,7 @@ fun IdelisDepartureRow(
 
     val isImminent = departure.isRealTime && departure.minutesUntilDeparture <= 1L
     val mainTimeColor = when {
-        isImminent -> Color(0xFFD32F2F)
+        isImminent -> if (isDarkTheme) Color(0xFFF87171) else Color(0xFFD32F2F)
         isDarkTheme -> Color.White
         else -> Color(0xFF111827)
     }
@@ -105,19 +108,27 @@ fun IdelisDepartureRow(
     val hasLiveStatus = departure.isRealTime || showSimulatedDelays
     val subStatusColor = when {
         !hasLiveStatus -> if (isDarkTheme) Color(0xFF9CA3AF) else StatusTheoretical
-        timing.effectiveDelayMinutes > 0 -> Color(0xFFD32F2F)
-        timing.effectiveDelayMinutes < 0 -> Color(0xFF0288D1)
+        timing.effectiveDelayMinutes > 0 -> if (isDarkTheme) Color(0xFFF87171) else Color(0xFFD32F2F)
+        timing.effectiveDelayMinutes < 0 -> if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0288D1)
         departure.isDelayIndeterminate -> if (isDarkTheme) Color.White else Color(0xFF111827)
-        else -> Color(0xFF2E7D32)
+        else -> if (isDarkTheme) Color(0xFF4ADE80) else Color(0xFF2E7D32)
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("departure_row_${departure.id}")
+            .semantics(mergeDescendants = true) {
+                contentDescription = buildString {
+                    append("$lineLabel, direction ${destinationParts.destination}")
+                    if (destinationParts.quai != null) append(", ${destinationParts.quai}")
+                    append(", ${timing.waitTimeText}, ${timing.arrivalLabelText}, ${timing.punctualityText}")
+                }
+            }
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
+                        role = Role.Button,
                         onClick = onClick,
                         onClickLabel = "Afficher les arrêts de la ligne ${departure.lineRef}"
                     )
@@ -256,8 +267,8 @@ fun IdelisDepartureRow(
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Voir tous les arrêts de la ligne",
-                    tint = if (isDarkTheme) Color(0xFF6B7280) else Color(0xFF9CA3AF),
+                    contentDescription = null,
+                    tint = if (isDarkTheme) Color(0xFF9CA3AF) else Color(0xFF6B7280),
                     modifier = Modifier.size(20.dp)
                 )
             }

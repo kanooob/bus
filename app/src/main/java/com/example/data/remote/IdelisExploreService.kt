@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
@@ -70,10 +71,15 @@ class IdelisExploreService(
         const val URL_EXPORTS_ROUTES = "$BASE_EXPLORE_URL/$DATASET_ROUTES_GTFS/exports/json"
         const val URL_EXPORTS_STOPS = "$BASE_EXPLORE_URL/$DATASET_STOPS_BY_LINE/exports/json"
         const val URL_EXPORTS_ICONS = "$BASE_EXPLORE_URL/$DATASET_LINE_ICONS/exports/json/?lang=fr&timezone=Europe%2FParis"
+        const val URL_EXPORTS_PR = "$BASE_EXPLORE_URL/liste-des-pr/exports/json"
+        const val URL_EXPORTS_IDECYCLE = "$BASE_EXPLORE_URL/stations-velo-en-libre-service-idecycle/exports/json"
+        const val URL_EXPORTS_FLEET = "$BASE_EXPLORE_URL/liste-des-vehicules-du-parc-idelis/exports/json"
+        private const val MAX_JSON_RESPONSE_BYTES = 16L * 1024L * 1024L // 16 Mo max
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -124,6 +130,38 @@ class IdelisExploreService(
         return if (validLat != 0.0 && validLon != 0.0) validLat to validLon else 0.0 to 0.0
     }
 
+    private fun readBoundedBodyString(body: okhttp3.ResponseBody?, maxBytes: Long = MAX_JSON_RESPONSE_BYTES): String {
+        if (body == null) return ""
+        val declaredLength = body.contentLength()
+        if (declaredLength > maxBytes) {
+            throw InvalidServerResponseException("Réponse Open Data trop volumineuse (${declaredLength / 1024} Ko > ${maxBytes / 1024} Ko).")
+        }
+        val out = ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw InvalidServerResponseException("Réponse Open Data dépassant la taille maximale autorisée (${maxBytes / (1024 * 1024)} Mo).")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun parseRecordsArray(jsonString: String): JSONArray {
+        val trimmed = jsonString.trim().removePrefix("\uFEFF").trim()
+        return when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("{") -> JSONObject(trimmed).optJSONArray("results") ?: JSONArray()
+            else -> JSONArray()
+        }
+    }
+
     private suspend fun executeGetJsonWithRetry(request: Request): String {
         var lastError: IOException? = null
         for (attempt in 0..1) {
@@ -132,7 +170,7 @@ class IdelisExploreService(
                     if (!response.isSuccessful) {
                         throw HttpStatusException(response.code, response.message)
                     }
-                    response.body?.string().orEmpty()
+                    readBoundedBodyString(response.body)
                 }
                 if (body.isBlank()) {
                     throw InvalidServerResponseException("Réponse JSON vide reçue de data.idelis.fr")
@@ -350,71 +388,209 @@ class IdelisExploreService(
         }
     }
 
+    /**
+     * Télécharge les vrais Parkings-Relais (P+R) depuis OpenDataSoft Idelis.
+     * En cas d'indisponibilité ou d'export vide, renvoie une erreur ou une liste vide (jamais de données fictives).
+     */
     suspend fun fetchParkAndRide(): Result<List<ParkAndRide>> = withContext(Dispatchers.IO) {
-        Result.success(
-            listOf(
-                ParkAndRide("PR_1", "P+R Catherine de Bourbon", "Pau", 250, listOf("F", "T1"), "Boulevard Catherine de Bourbon"),
-                ParkAndRide("PR_2", "P+R Cliniques / Hôpital", "Pau", 180, listOf("F"), "Boulevard de la Paix"),
-                ParkAndRide("PR_3", "P+R Lescar Soleil", "Lescar", 300, listOf("T1", "13", "7"), "Avenue de l'Europe"),
-                ParkAndRide("PR_4", "P+R Gare de Pau", "Pau", 120, listOf("F", "T1", "5", "9"), "Place de la Gare"),
-                ParkAndRide("PR_5", "P+R Lons Perlic", "Lons", 100, listOf("T2", "T4"), "Avenue de Lons")
-            )
-        )
+        val request = Request.Builder()
+            .url(URL_EXPORTS_PR)
+            .addHeader("Accept", "application/json")
+            .addHeader("User-Agent", "IdelisPauInfo-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        try {
+            val jsonString = executeGetJsonWithRetry(request)
+            val jsonArray = parseRecordsArray(jsonString)
+            val list = mutableListOf<ParkAndRide>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val name = (obj.optNullableString("nom")
+                    ?: obj.optNullableString("libelle")
+                    ?: obj.optNullableString("name")
+                    ?: obj.optNullableString("parking")
+                    ?: continue)
+                val id = obj.optNullableString("id")
+                    ?: obj.optNullableString("code")
+                    ?: obj.optNullableString("identifiant")
+                    ?: "PR_${i + 1}"
+                val commune = obj.optNullableString("commune")
+                    ?: obj.optNullableString("communes")
+                    ?: obj.optNullableString("ville")
+                    ?: "Agglomération de Pau"
+                val capacity = obj.optInt("nb_places", obj.optInt("capacite", obj.optInt("capacity", 0))).coerceAtLeast(0)
+                val linesRaw = obj.optNullableString("lignes")
+                    ?: obj.optNullableString("lignes_connectees")
+                    ?: obj.optNullableString("ligne")
+                val connectedLines = linesRaw
+                    ?.split(",", ";", "/", " ")
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.distinct()
+                    .orEmpty()
+                val address = obj.optNullableString("adresse")
+                    ?: obj.optNullableString("address")
+                    ?: obj.optNullableString("localisation")
+                val freeFlag = when {
+                    obj.has("gratuit") && !obj.isNull("gratuit") -> {
+                        val raw = obj.optString("gratuit", "").trim().lowercase(Locale.ROOT)
+                        raw == "true" || raw == "oui" || raw == "1"
+                    }
+                    else -> true
+                }
+                list.add(
+                    ParkAndRide(
+                        id = id,
+                        name = name,
+                        commune = commune,
+                        capacity = capacity,
+                        connectedLines = connectedLines,
+                        address = address,
+                        isFreeWithTicket = freeFlag
+                    )
+                )
+            }
+            Log.d(TAG, "${list.size} parking(s)-relais réels récupérés")
+            Result.success(list)
+        } catch (e: Exception) {
+            e.rethrowIfCancellation()
+            Log.w(TAG, "Parkings-relais indisponibles : ${e.message}")
+            Result.failure(e)
+        }
     }
 
+    /**
+     * Télécharge les vraies stations vélos IdéCycle depuis OpenDataSoft Idelis.
+     * En cas d'indisponibilité, renvoie une erreur explicite (jamais de données fictives).
+     */
     suspend fun fetchIdeCycleStations(): Result<List<IdeCycleStation>> = withContext(Dispatchers.IO) {
-        Result.success(
-            listOf(
-                IdeCycleStation("CYC_1", "Gare SNCF Pau", "Pau", 20, 8, 12, "Place de la Gare"),
-                IdeCycleStation("CYC_2", "Pôle Bosquet", "Pau", 24, 11, 13, "Rue Louis Barthou"),
-                IdeCycleStation("CYC_3", "Place Clemenceau", "Pau", 16, 5, 11, "Place Clemenceau"),
-                IdeCycleStation("CYC_4", "Université UPPA", "Pau", 20, 14, 6, "Avenue de l'Université"),
-                IdeCycleStation("CYC_5", "Hôpital François Mitterrand", "Pau", 15, 6, 9, "Boulevard Hauterive"),
-                IdeCycleStation("CYC_6", "Place de Verdun", "Pau", 18, 9, 9, "Place de Verdun"),
-                IdeCycleStation("CYC_7", "Mairie de Billère", "Billère", 12, 4, 8, "Route de Bayonne")
-            )
-        )
+        val request = Request.Builder()
+            .url(URL_EXPORTS_IDECYCLE)
+            .addHeader("Accept", "application/json")
+            .addHeader("User-Agent", "IdelisPauInfo-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        try {
+            val jsonString = executeGetJsonWithRetry(request)
+            val jsonArray = parseRecordsArray(jsonString)
+            val list = mutableListOf<IdeCycleStation>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val name = (obj.optNullableString("nom")
+                    ?: obj.optNullableString("nom_station")
+                    ?: obj.optNullableString("libelle")
+                    ?: obj.optNullableString("name")
+                    ?: continue)
+                val id = obj.optNullableString("id")
+                    ?: obj.optNullableString("code")
+                    ?: obj.optNullableString("numero")
+                    ?: "CYC_${i + 1}"
+                val commune = obj.optNullableString("commune")
+                    ?: obj.optNullableString("communes")
+                    ?: obj.optNullableString("ville")
+                    ?: "Agglomération de Pau"
+                val totalCapacity = obj.optInt(
+                    "capacite",
+                    obj.optInt("nb_places", obj.optInt("nombre_emplacements", 0))
+                ).coerceAtLeast(0)
+                val availableBikes = obj.optInt(
+                    "velos_disponibles",
+                    obj.optInt("nb_velos_disponibles", obj.optInt("available_bikes", 0))
+                ).coerceAtLeast(0)
+                val availableDocks = obj.optInt(
+                    "places_disponibles",
+                    obj.optInt(
+                        "nb_places_disponibles",
+                        obj.optInt("available_docks", (totalCapacity - availableBikes).coerceAtLeast(0))
+                    )
+                ).coerceAtLeast(0)
+                val address = obj.optNullableString("adresse")
+                    ?: obj.optNullableString("address")
+                list.add(
+                    IdeCycleStation(
+                        id = id,
+                        name = name,
+                        commune = commune,
+                        totalCapacity = totalCapacity,
+                        availableBikes = availableBikes,
+                        availableDocks = availableDocks,
+                        address = address
+                    )
+                )
+            }
+            Log.d(TAG, "${list.size} station(s) IdéCycle réelles récupérées")
+            Result.success(list)
+        } catch (e: Exception) {
+            e.rethrowIfCancellation()
+            Log.w(TAG, "Stations IdéCycle indisponibles : ${e.message}")
+            Result.failure(e)
+        }
     }
 
+    /**
+     * Télécharge la vraie liste des véhicules du parc depuis OpenDataSoft Idelis.
+     * Les champs temps réel absents de l'export statique restent vides/0 (jamais de valeurs simulées).
+     */
     suspend fun fetchFleetVehicles(): Result<List<BusVehicle>> = withContext(Dispatchers.IO) {
-        Result.success(
-            listOf(
-                BusVehicle("BUS-H2-101", "F", "Fébus", "Gare de Pau", "Van Hool A330 FC Bus BHNS", "Hydrogène (Zéro émission)", delayMinutes = 1, speedKmh = 28, lastStopPassed = "Université"),
-                BusVehicle("BUS-H2-102", "F", "Fébus", "Hôpital François Mitterrand", "Van Hool A330 FC Bus BHNS", "Hydrogène (Zéro émission)", delayMinutes = 0, speedKmh = 34, lastStopPassed = "Pôle Bosquet"),
-                BusVehicle("BUS-T1-205", "T1", "Temporis T1", "PAU Cité Multimédia", "Heuliez GX 437 Articulé", "Hybride Électrique", delayMinutes = 1, speedKmh = 31, lastStopPassed = "Mairie de Billère"),
-                BusVehicle("BUS-T2-310", "T2", "Temporis T2", "PAU Stades du Hameau", "Iveco Urbanway 12", "Hybride Gaz Naturel", delayMinutes = 0, speedKmh = 26, lastStopPassed = "Place d'Espagne")
-            )
-        )
+        val request = Request.Builder()
+            .url(URL_EXPORTS_FLEET)
+            .addHeader("Accept", "application/json")
+            .addHeader("User-Agent", "IdelisPauInfo-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        try {
+            val jsonString = executeGetJsonWithRetry(request)
+            val jsonArray = parseRecordsArray(jsonString)
+            val list = mutableListOf<BusVehicle>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val vehicleId = (obj.optNullableString("numero_parc")
+                    ?: obj.optNullableString("n_parc")
+                    ?: obj.optNullableString("id")
+                    ?: obj.optNullableString("immatriculation")
+                    ?: obj.optNullableString("numero")
+                    ?: continue)
+                val lineRef = obj.optNullableString("ligne")
+                    ?: obj.optNullableString("ndeg_de_ligne")
+                    ?: ""
+                val lineName = if (lineRef.isNotBlank()) "Ligne $lineRef" else "Indisponible"
+                val model = listOfNotNull(
+                    obj.optNullableString("marque"),
+                    obj.optNullableString("modele")
+                ).joinToString(" ").ifBlank {
+                    obj.optNullableString("type_vehicule") ?: "Indisponible"
+                }
+                val energy = obj.optNullableString("energie")
+                    ?: obj.optNullableString("motorisation")
+                    ?: obj.optNullableString("carburant")
+                    ?: "Indisponible"
+                list.add(
+                    BusVehicle(
+                        vehicleId = vehicleId,
+                        lineRef = lineRef,
+                        lineName = lineName,
+                        destination = obj.optNullableString("destination") ?: "",
+                        modelType = model,
+                        energyType = energy,
+                        delayMinutes = 0,
+                        speedKmh = 0,
+                        lastStopPassed = ""
+                    )
+                )
+            }
+            Log.d(TAG, "${list.size} véhicule(s) réels du parc récupérés")
+            Result.success(list)
+        } catch (e: Exception) {
+            e.rethrowIfCancellation()
+            Log.w(TAG, "Flotte de véhicules indisponible : ${e.message}")
+            Result.failure(e)
+        }
     }
 
-    fun getTrafficAlerts(): List<TrafficAlert> {
-        return listOf(
-            TrafficAlert(
-                id = "ALERT_1",
-                title = "Fébus (Ligne F) : Circulation normale",
-                messageText = "Le service Fébus à hydrogène circule normalement entre Hôpital F. Mitterrand et Gare de Pau.",
-                affectedLines = listOf("F"),
-                severity = "INFO",
-                publishedDate = "Aujourd'hui à 08:30"
-            ),
-            TrafficAlert(
-                id = "ALERT_2",
-                title = "Lignes T1 & T2 : Travaux Boulevard Tourasse",
-                messageText = "Léger ralentissement possible de 1 à 2 minutes en direction de Pau Cité Multimédia.",
-                affectedLines = listOf("T1", "T2"),
-                severity = "WARNING",
-                publishedDate = "Aujourd'hui à 07:15"
-            ),
-            TrafficAlert(
-                id = "ALERT_3",
-                title = "Ligne 7 : Desserte Artigueloutan / Lescar Soleil",
-                messageText = "Horaires réguliers assurés sur l'ensemble du parcours.",
-                affectedLines = listOf("7"),
-                severity = "INFO",
-                publishedDate = "Cette semaine"
-            )
-        )
-    }
+    /**
+     * Aucune alerte fictive : les alertes en direct proviennent exclusivement d'IdelisWebScraperService.
+     */
+    fun getTrafficAlerts(): List<TrafficAlert> = emptyList()
 
     /**
      * Télécharge le GTFS complet (https://data.idelis.fr/api/explore/v2.1/catalog/datasets/fichier-des-donnees-theoriques-du-reseau-idelis-au-format-gtfs/exports/json/?lang=fr&timezone=Europe%2FParis)

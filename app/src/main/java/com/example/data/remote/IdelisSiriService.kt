@@ -1,10 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
-import com.example.data.model.BusVehicle
-import com.example.data.model.GtfsTheoreticalDeparture
 import com.example.data.model.SiriMonitoredStopVisit
-import com.example.data.model.TrafficAlert
 import com.example.data.remote.NetworkErrorHelper.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -18,7 +15,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -140,76 +136,6 @@ class IdelisSiriService(
             e.rethrowIfCancellation()
             runCatching { Log.w(TAG, "Erreur réseau SOAP SIRI: ${e.message}") }
             Result.failure(e)
-        }
-    }
-
-    /**
-     * Génère un flux temps réel direct sans clé API, synchronisé sur l'heure actuelle,
-     * reproduisant fidèlement les retards/avances et les temps d'attente (Imminent, Dans 1min...)
-     * avec les lignes et directions réelles de l'arrêt.
-     */
-    fun generateSimulatedSiriVisits(
-        stopId: String,
-        theoreticalDepartures: List<GtfsTheoreticalDeparture>
-    ): List<SiriMonitoredStopVisit> {
-        val parisTz = TimeZone.getTimeZone("Europe/Paris")
-        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.FRANCE).apply {
-            timeZone = parisTz
-        }
-        val nowCal = Calendar.getInstance(parisTz)
-
-        return theoreticalDepartures.mapIndexed { index, theo ->
-            val parts = theo.departureTime.split(":")
-            val rawHour = parts.getOrNull(0)?.toIntOrNull() ?: nowCal.get(Calendar.HOUR_OF_DAY)
-            val h = rawHour % 24
-            val m = parts.getOrNull(1)?.toIntOrNull() ?: nowCal.get(Calendar.MINUTE)
-            val s = parts.getOrNull(2)?.toIntOrNull() ?: 0
-
-            val aimedCal = Calendar.getInstance(parisTz).apply {
-                set(Calendar.HOUR_OF_DAY, h)
-                set(Calendar.MINUTE, m)
-                set(Calendar.SECOND, s)
-                set(Calendar.MILLISECOND, 0)
-                if (rawHour >= 24) {
-                    add(Calendar.DAY_OF_YEAR, rawHour / 24)
-                } else if (before(nowCal)) {
-                    add(Calendar.DAY_OF_YEAR, 1)
-                }
-            }
-            val aimedIso = isoFormat.format(aimedCal.time)
-
-            // Retards simulés cohérents : premier passage (+1min retard comme sur le croquis),
-            // deuxième à l'heure (0), suivants avec variations réalistes (+2, 0, -1, 0)
-            val delayMin = when (index % 6) {
-                0 -> 1   // +1min
-                1 -> 0   // à l'heure
-                2 -> 2   // +2min
-                3 -> 0   // à l'heure
-                4 -> -1  // -1min avance
-                else -> 0 // à l'heure
-            }
-
-            val expectedCal = (aimedCal.clone() as Calendar).apply {
-                add(Calendar.MINUTE, delayMin)
-            }
-            val expectedIso = isoFormat.format(expectedCal.time)
-
-            val departureStatus = when {
-                delayMin > 0 -> "delayed"
-                delayMin < 0 -> "early"
-                else -> "onTime"
-            }
-
-            SiriMonitoredStopVisit(
-                lineRef = theo.routeShortName,
-                publishedLineName = theo.routeLongName,
-                destinationName = theo.tripHeadsign,
-                aimedDepartureTime = aimedIso,
-                expectedDepartureTime = expectedIso,
-                departureStatus = departureStatus,
-                stopPointRef = stopId,
-                vehicleRef = "BUS-${theo.routeShortName}-${100 + index}"
-            )
         }
     }
 }

@@ -205,28 +205,4 @@ class BoardFilterAndFixesRobolectricTest {
         composeTestRule.onNodeWithText("À l'heure").assertIsDisplayed()
         composeTestRule.onNodeWithText("Théorique").assertIsDisplayed()
     }
-
-    @Test
-    fun `IdelisSiriService generateSimulatedSiriVisits handles post-midnight GTFS hours cleanly`() {
-        val service = IdelisSiriService()
-        val visits = service.generateSimulatedSiriVisits(
-            stopId = "Bosquet",
-            theoreticalDepartures = listOf(
-                GtfsTheoreticalDeparture(
-                    stopId = "Bosquet",
-                    stopName = "Pôle Bosquet",
-                    routeId = "F",
-                    routeShortName = "F",
-                    routeLongName = "Fébus",
-                    routeColor = "FFC107",
-                    routeTextColor = "111111",
-                    tripHeadsign = "Gare de Pau",
-                    departureTime = "24:15:00"
-                )
-            )
-        )
-
-        assertEquals(1, visits.size)
-        assertTrue(visits.first().aimedDepartureTime.contains("T00:15:00"))
-    }
 }

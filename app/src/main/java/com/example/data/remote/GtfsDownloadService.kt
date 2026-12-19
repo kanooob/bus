@@ -92,27 +92,24 @@ class GtfsDownloadService(
             val fetched = downloadResult.getOrThrow()
             val bytes = fetched.bytes
             val usedWayback = fetched.usedWaybackMachine
+            val archiveTimestamp = fetched.archiveTimestamp
             val sourceLabel = if (usedWayback) "Wayback Machine" else "Direct"
 
-            Log.d(TAG, "Archive reçue (${bytes.size / 1024} Ko, source=$sourceLabel). Décompression et analyse...")
+            Log.d(TAG, "Archive reçue (${bytes.size / 1024} Ko, source=$sourceLabel). Validation et analyse...")
             val nowCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ)
             val todayStr = SimpleDateFormat("yyyyMMdd", Locale.FRANCE).apply {
                 timeZone = GtfsScheduleIndex.PARIS_TZ
             }.format(nowCal.time)
 
-            val scheduleSnapshot = GtfsScheduleIndex.updateFromZipBytes(bytes, nowCal)
-            onZipIndexed?.invoke(bytes, scheduleSnapshot)
-
-            // Détection de période selon les règles Idelis :
-            // - Orange : Lundi au vendredi (scolaire)
-            // - Bleue : Lundi au vendredi (non scolaire / vacances)
-            // - Grise : Samedi
-            // - Verte : Dimanche et jours fériés
-            detectedPeriod = scheduleSnapshot?.activePeriod ?: GtfsScheduleIndex.detectDefaultPeriod(nowCal)
-
+            // 1. Valider et parser l'archive AVANT toute modification du cache, de l'index mémoire ou de la base Room
             ZipInputStream(ByteArrayInputStream(bytes)).use { zipStream ->
                 var entry = zipStream.nextEntry
+                var entryCount = 0
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > 256) {
+                        throw InvalidServerResponseException("Archive GTFS suspecte : trop d'entrées ($entryCount).")
+                    }
                     val name = entry.name.substringAfterLast("/")
                     if (name.endsWith(".txt")) {
                         downloadedFiles.add(name)
@@ -149,17 +146,46 @@ class GtfsDownloadService(
                 }
             }
 
-            Log.d(TAG, "Fichiers GTFS analysés : ${downloadedFiles.joinToString()}")
+            if (stopsCount <= 0) {
+                Log.w(TAG, "Archive GTFS rejetée (0 arrêt valide). L'ancien cache est conservé.")
+                return@withContext GtfsSyncReport(
+                    success = false,
+                    errorMessage = "Archive GTFS invalide : aucun arrêt exploitable trouvé (ancien cache conservé).",
+                    downloadedFiles = downloadedFiles,
+                    sourceUsed = sourceLabel,
+                    usedWaybackFallback = usedWayback,
+                    archiveTimestamp = archiveTimestamp
+                )
+            }
+            if (rawRoutes.isEmpty()) {
+                Log.w(TAG, "Archive GTFS rejetée (0 ligne valide). L'ancien cache est conservé.")
+                return@withContext GtfsSyncReport(
+                    success = false,
+                    errorMessage = "Archive GTFS invalide : aucune ligne exploitable trouvée (ancien cache conservé).",
+                    downloadedFiles = downloadedFiles,
+                    sourceUsed = sourceLabel,
+                    usedWaybackFallback = usedWayback,
+                    archiveTimestamp = archiveTimestamp
+                )
+            }
+
+            val scheduleSnapshot = GtfsScheduleIndex.updateFromZipBytes(bytes, nowCal)
+            // Détection de période selon les règles Idelis :
+            // - Orange : Lundi au vendredi (scolaire)
+            // - Bleue : Lundi au vendredi (non scolaire / vacances)
+            // - Grise : Samedi
+            // - Verte : Dimanche et jours fériés
+            detectedPeriod = scheduleSnapshot?.activePeriod ?: GtfsScheduleIndex.detectDefaultPeriod(nowCal)
+
+            Log.d(TAG, "Fichiers GTFS validés : ${downloadedFiles.joinToString()}")
             Log.d(TAG, "Extraits : $stopsCount arrêts, ${rawRoutes.size} lignes, $tripsCount trips, $stopTimesCount horaires")
 
-            // Sauvegarde dans Room uniquement des métadonnées utiles (routes & calendriers) pour éviter de saturer la RAM/SQLite.
+            // 2. Mettre à jour la base Room uniquement après validation complète
             database.withTransaction {
                 database.stopTimeDao().clearAllStopTimes()
                 database.stopTimeDao().clearAllTrips()
-                if (rawRoutes.isNotEmpty()) {
-                    database.routeDao().clearAllRoutes()
-                    database.routeDao().insertRoutes(rawRoutes)
-                }
+                database.routeDao().clearAllRoutes()
+                database.routeDao().insertRoutes(rawRoutes)
                 if (rawCalendars.isNotEmpty()) {
                     database.calendarDao().clearAllCalendars()
                     database.calendarDao().insertCalendars(rawCalendars)
@@ -170,9 +196,12 @@ class GtfsDownloadService(
                 }
             }
 
+            // 3. Remplacer le cache disque uniquement après succès complet de la validation et de la transaction
+            onZipIndexed?.invoke(bytes, scheduleSnapshot)
+
             GtfsSyncReport(
-                stopsCount = if (stopsCount > 0) stopsCount else database.stopDao().getStopCount(),
-                routesCount = if (rawRoutes.isNotEmpty()) rawRoutes.size else database.routeDao().getRouteCount(),
+                stopsCount = stopsCount,
+                routesCount = rawRoutes.size,
                 tripsCount = tripsCount,
                 stopTimesCount = stopTimesCount,
                 activePeriod = detectedPeriod,
@@ -180,7 +209,8 @@ class GtfsDownloadService(
                 downloadedFiles = downloadedFiles,
                 success = true,
                 sourceUsed = sourceLabel,
-                usedWaybackFallback = usedWayback
+                usedWaybackFallback = usedWayback,
+                archiveTimestamp = archiveTimestamp
             )
         } catch (e: Exception) {
             e.rethrowIfCancellation()
@@ -214,8 +244,23 @@ class GtfsDownloadService(
                 val req = Request.Builder().url(url).addHeader("Accept", "application/json").build()
                 okHttpClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) {
-                        val body = res.body?.string().orEmpty()
-                        results.add("$label : ${body.length} octets téléchargés")
+                        val maxBytes = 8L * 1024L * 1024L
+                        var total = 0L
+                        val body = res.body
+                        if (body != null) {
+                            body.byteStream().use { input ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    total += read
+                                    if (total > maxBytes) {
+                                        throw InvalidServerResponseException("Réponse trop volumineuse (> 8 Mo)")
+                                    }
+                                }
+                            }
+                        }
+                        results.add("$label : $total octets téléchargés")
                     } else {
                         results.add("$label : HTTP ${res.code}")
                     }

@@ -30,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +77,10 @@ fun IdelisSketchTopBar(
                 .weight(1f)
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onStopClick)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Arrêt sélectionné : $formattedStopName. Appuyer pour changer d'arrêt."
+                }
+                .clickable(role = Role.Button, onClick = onStopClick)
                 .padding(horizontal = 8.dp, vertical = 8.dp)
                 .testTag("stop_header_button")
         ) {
@@ -93,7 +99,7 @@ fun IdelisSketchTopBar(
             Spacer(modifier = Modifier.width(4.dp))
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,
-                contentDescription = "Choisir l'arrêt",
+                contentDescription = null,
                 tint = colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
@@ -107,7 +113,14 @@ fun IdelisSketchTopBar(
                 .defaultMinSize(minWidth = 68.dp, minHeight = 56.dp)
                 .clip(actionShape)
                 .background(actionContainerColor)
-                .clickable(onClick = onTrafficInfoClick)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = if (hasUnreadAlerts) {
+                        "Info trafic, $trafficAlertCount alerte(s) non lue(s)"
+                    } else {
+                        "Info trafic"
+                    }
+                }
+                .clickable(role = Role.Button, onClick = onTrafficInfoClick)
                 .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 11.dp)
                 .testTag("traffic_info_button")
         ) {
@@ -117,7 +130,7 @@ fun IdelisSketchTopBar(
             ) {
                 Icon(
                     imageVector = Icons.Default.WarningAmber,
-                    contentDescription = "Info trafic",
+                    contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier.size(20.dp)
                 )
@@ -156,13 +169,16 @@ fun IdelisSketchTopBar(
                 .defaultMinSize(minWidth = 78.dp, minHeight = 56.dp)
                 .clip(actionShape)
                 .background(actionContainerColor)
-                .clickable(onClick = onSettingsClick)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Paramètres"
+                }
+                .clickable(role = Role.Button, onClick = onSettingsClick)
                 .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 11.dp)
                 .testTag("settings_button")
         ) {
             Icon(
                 imageVector = Icons.Default.Settings,
-                contentDescription = "Paramètres",
+                contentDescription = null,
                 tint = colorScheme.onSurface,
                 modifier = Modifier.size(20.dp)
             )

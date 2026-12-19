@@ -2171,7 +2171,12 @@ class TransitBoardViewModel(
                     activePeriod = repository.getCurrentPeriod(),
                     worksNotes = repository.getWorksAlerts(),
                     syncSuccessMessage = if (report.success) {
-                        val viaSuffix = if (report.usedWaybackFallback) " via Wayback Machine" else ""
+                        val viaSuffix = if (report.usedWaybackFallback) {
+                            val dateStr = com.example.data.remote.WaybackGtfsFetcher.formatWaybackTimestamp(report.archiveTimestamp)
+                            if (dateStr != null) " via Wayback Machine ($dateStr)" else " via Wayback Machine"
+                        } else {
+                            ""
+                        }
                         "GTFS synchronisé$viaSuffix : ${report.stopsCount} arrêts, ${report.routesCount} lignes (${report.activePeriod.label})"
                     } else {
                         "Échec GTFS : ${report.errorMessage}"

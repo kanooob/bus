@@ -71,6 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Locale
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.model.GtfsStop
 import com.example.data.model.IdelisWebStop
+import com.example.data.remote.LocationFreshnessHelper
 
 /**
  * Calcule la distance en mètres entre deux coordonnées géodésiques.
@@ -131,26 +135,25 @@ private fun getLastKnownLocation(context: Context): Location? {
         add(LocationManager.NETWORK_PROVIDER)
         add(LocationManager.PASSIVE_PROVIDER)
     }
-    var best: Location? = null
+    val candidates = mutableListOf<Location>()
     for (provider in providers) {
         try {
             if (locationManager.isProviderEnabled(provider)) {
                 val loc = locationManager.getLastKnownLocation(provider)
-                if (loc != null && (best == null || loc.time > best.time)) {
-                    best = loc
-                }
+                if (loc != null) candidates.add(loc)
             }
         } catch (_: SecurityException) {}
         catch (_: IllegalArgumentException) {}
     }
-    return best
+    return LocationFreshnessHelper.pickBestRecentLocation(candidates)
 }
 
 @SuppressLint("MissingPermission")
 private suspend fun fetchBestLocation(context: Context): Location? {
     val lastKnown = getLastKnownLocation(context)
-    val isFresh = lastKnown != null && (System.currentTimeMillis() - lastKnown.time) < 90_000L
-    if (isFresh) return lastKnown
+    if (LocationFreshnessHelper.isLocationFreshAndAccurate(lastKnown)) {
+        return lastKnown
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -163,7 +166,7 @@ private suspend fun fetchBestLocation(context: Context): Location? {
                 else -> null
             }
             if (provider != null) {
-                val current = withTimeoutOrNull(3000L) {
+                val current = withTimeoutOrNull(5000L) {
                     suspendCancellableCoroutine<Location?> { cont ->
                         val signal = CancellationSignal()
                         cont.invokeOnCancellation { signal.cancel() }
@@ -180,7 +183,9 @@ private suspend fun fetchBestLocation(context: Context): Location? {
                         }
                     }
                 }
-                if (current != null) return current
+                if (current != null && LocationFreshnessHelper.areCoordinatesValid(current.latitude, current.longitude)) {
+                    return current
+                }
             }
         }
     }
@@ -309,6 +314,12 @@ fun StopPickerModal(
             if (loc == null) {
                 isLocating = false
                 localLocationError = "Position GPS indisponible. Vérifiez que la localisation est activée."
+                return@launch
+            }
+            val evaluation = LocationFreshnessHelper.evaluate(loc)
+            if (!evaluation.isUsable) {
+                isLocating = false
+                localLocationError = evaluation.frenchMessage()
                 return@launch
             }
             userLocation = loc
@@ -465,6 +476,7 @@ fun StopPickerModal(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .testTag("nearest_stop_error")
                     ) {
                         Row(
@@ -561,6 +573,7 @@ fun StopPickerModal(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 8.dp)
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
                                         .testTag("stop_search_error")
                                 ) {
                                     Column(

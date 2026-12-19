@@ -76,6 +76,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -346,7 +349,7 @@ fun TransitBoardScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = "Glissez de haut en bas pour actualiser ou sélectionnez un autre arrêt",
-                            style = MaterialTheme.typography.bodySmall.copy(color = Color.Gray),
+                            style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                             textAlign = TextAlign.Center
                         )
                     }
@@ -355,6 +358,7 @@ fun TransitBoardScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .testTag("departures_error_state"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -420,7 +424,7 @@ fun TransitBoardScreen(
                             Icon(
                                 imageVector = Icons.Default.DirectionsBus,
                                 contentDescription = null,
-                                tint = Color.Gray,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(54.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
@@ -439,7 +443,7 @@ fun TransitBoardScreen(
                                         !it.contains("Chargement", ignoreCase = true) &&
                                         !it.contains("Aucun prochain passage", ignoreCase = true)
                                 } ?: "Le site idelis.fr ne signale aucun bus en approche actuellement. Glissez vers le bas pour vérifier.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = Color.Gray),
+                                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                                 textAlign = TextAlign.Center
                             )
                         }

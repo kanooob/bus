@@ -311,6 +311,11 @@ class IdelisWebScraperService(
         latitude: Double,
         longitude: Double
     ): Result<List<IdelisWebStop>> = withContext(Dispatchers.IO) {
+        if (!LocationFreshnessHelper.areCoordinatesValid(latitude, longitude)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Coordonnées GPS invalides.")
+            )
+        }
         try {
             val formBody = FormBody.Builder(Charsets.UTF_8)
                 .add("requete", "autocomplete_byLatLng")
@@ -346,11 +351,11 @@ class IdelisWebScraperService(
                 )
             }
 
-            safeLogD("autocomplete_byLatLng ($latitude, $longitude): ${stopItems.size} arrêt(s) trouvé(s)")
+            safeLogD("autocomplete_byLatLng: ${stopItems.size} arrêt(s) trouvé(s)")
             Result.success(stopItems)
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            safeLogE("Erreur autocomplete_byLatLng ($latitude, $longitude): ${e.message}", e)
+            safeLogE("Erreur autocomplete_byLatLng: ${e.message}", e)
             Result.failure(e)
         }
     }
