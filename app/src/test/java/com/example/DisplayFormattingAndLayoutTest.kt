@@ -60,6 +60,7 @@ class DisplayFormattingAndLayoutTest {
         assertEquals(expectedUrl, IdelisRepository.resolveLineIconUrl("COXI", emptyMap()))
         assertEquals(expectedUrl, IdelisRepository.resolveLineIconUrl("Coxitis", emptyMap()))
         assertEquals(expectedUrl, IdelisRepository.resolveLineIconUrl("Ligne COXI", emptyMap()))
+        assertEquals(IdelisRepository.COXI_OFFICIAL_ICON_URL, IdelisRepository.resolveLineIconUrl("COX"))
     }
 
     @Test

@@ -587,7 +587,7 @@ class IdelisRepository(
                 .removePrefix("CHRONOBUS ")
                 .removePrefix("TEMPORIS ")
                 .trim()
-            if (clean == "COXI" || clean == "COXITIS" || clean == "NAVETTE" || clean == "NCV") {
+            if (clean == "COXI" || clean == "COX" || clean == "COXITIS" || clean == "NAVETTE" || clean == "NCV") {
                 return COXI_OFFICIAL_ICON_URL
             }
             if (iconsMap.isEmpty()) return null
@@ -604,8 +604,9 @@ class IdelisRepository(
                         add("FÉBUS")
                         add("FEBUS")
                     }
-                    "COXI", "COXITIS" -> {
+                    "COXI", "COX", "COXITIS" -> {
                         add("COXI")
+                        add("COX")
                         add("COXITIS")
                     }
                 }

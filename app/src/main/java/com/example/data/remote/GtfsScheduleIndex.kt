@@ -399,8 +399,9 @@ object GtfsScheduleIndex {
                     add("FÉBUS")
                     add("FEBUS")
                 }
-                "COXI", "COXITIS", "NAVETTE", "NCV" -> {
+                "COXI", "COX", "COXITIS", "NAVETTE", "NCV" -> {
                     add("COXI")
+                    add("COX")
                     add("COXITIS")
                     add("NAVETTE")
                     add("NCV")

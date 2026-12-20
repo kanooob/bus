@@ -369,14 +369,18 @@ class IdelisExploreService(
                                 if (!iconsMap.containsKey("FÉBUS")) iconsMap["FÉBUS"] = iconUrl
                                 if (!iconsMap.containsKey("FEBUS")) iconsMap["FEBUS"] = iconUrl
                             }
-                            "COXITIS" -> if (!iconsMap.containsKey("COXI")) iconsMap["COXI"] = iconUrl
-                            "COXI" -> if (!iconsMap.containsKey("COXITIS")) iconsMap["COXITIS"] = iconUrl
+                            "COX", "COXITIS" -> if (!iconsMap.containsKey("COXI")) iconsMap["COXI"] = iconUrl
+                            "COXI" -> {
+                                if (!iconsMap.containsKey("COX")) iconsMap["COX"] = iconUrl
+                                if (!iconsMap.containsKey("COXITIS")) iconsMap["COXITIS"] = iconUrl
+                            }
                         }
                     }
                 }
             }
 
             iconsMap["COXI"] = com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
+            iconsMap["COX"] = com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
             iconsMap["COXITIS"] = com.example.data.repository.IdelisRepository.COXI_OFFICIAL_ICON_URL
 
             Log.d(TAG, "${iconsMap.size} icônes de lignes enregistrées")

@@ -97,6 +97,7 @@ object IdelisDisplayFormatter {
                 clean.equals("FEBUS", ignoreCase = true) ||
                 clean.equals("FÉBUS", ignoreCase = true) -> "Fébus"
             clean.equals("COXI", ignoreCase = true) ||
+                clean.equals("COX", ignoreCase = true) ||
                 clean.equals("COXITIS", ignoreCase = true) -> "Coxitis"
             clean.startsWith("Ligne ", ignoreCase = true) -> {
                 val suffix = clean.substring(6).trim()

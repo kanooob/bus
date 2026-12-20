@@ -1031,7 +1031,7 @@ class RouteStopsRepository(
         } ?: clean
         return when {
             noL == "F" || noL == "FÉBUS" || noL == "FEBUS" -> "F"
-            noL == "COXI" || noL == "COXITIS" || noL == "NAVETTE" || noL == "NCV" -> "COXI"
+            noL == "COXI" || noL == "COX" || noL == "COXITIS" || noL == "NAVETTE" || noL == "NCV" -> "COXI"
             noL.all { it.isDigit() } -> noL.trimStart('0').ifEmpty { "0" }
             else -> noL
         }

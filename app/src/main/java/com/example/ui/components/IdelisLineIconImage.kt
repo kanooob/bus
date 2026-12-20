@@ -301,6 +301,7 @@ fun IdelisLineIconBadge(
     val context = LocalContext.current
     val resolvedIconUrl = remember(lineRef, iconUrl) {
         val isCoxi = lineRef.equals("COXI", ignoreCase = true) ||
+            lineRef.equals("COX", ignoreCase = true) ||
             lineRef.equals("COXITIS", ignoreCase = true) ||
             lineRef.equals("NAVETTE", ignoreCase = true) ||
             lineRef.equals("NCV", ignoreCase = true)

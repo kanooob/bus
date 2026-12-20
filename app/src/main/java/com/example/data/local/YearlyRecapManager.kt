@@ -670,7 +670,7 @@ class YearlyRecapManager internal constructor(
             .trim()
         return when (clean) {
             "FEBUS", "FÉBUS" -> "F"
-            "COXITIS", "NAVETTE", "NCV" -> "COXI"
+            "COX", "COXITIS", "NAVETTE", "NCV" -> "COXI"
             else -> clean
         }
     }
