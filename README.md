@@ -18,3 +18,7 @@
 - **Base GTFS locale** : fallback hors-ligne et synchronisation des données GTFS du réseau Idelis.
 - **Mises à jour intégrées** : vérification et téléchargement des nouvelles versions depuis les releases GitHub.
 - **Sauvegarde & personnalisation** : thèmes clair/sombre/système, choix de la couleur principale, et export/import des préférences en JSON.
+
+## Licence
+
+Ce projet est distribué sous [licence MIT](LICENSE). Vous pouvez l'utiliser, le copier, le modifier et le redistribuer, à condition de conserver la mention de copyright et le texte de la licence.
