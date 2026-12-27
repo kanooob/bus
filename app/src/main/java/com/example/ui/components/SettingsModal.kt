@@ -149,6 +149,7 @@ import com.example.ui.recap.parseComposeColor
 import com.example.ui.theme.IdelisGold
 import com.example.ui.theme.TransitSurface
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -1117,10 +1118,14 @@ fun SettingsModal(
                                                 SectionDivider()
 
                                                 // Licence MIT
+                                                val licenseYearRange = remember {
+                                                    val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+                                                    if (currentYear > 2026) "2026-$currentYear" else "2026"
+                                                }
                                                 SettingsOptionRow(
                                                     icon = Icons.Default.Gavel,
                                                     title = stringResource(R.string.license_mit_title),
-                                                    currentValue = stringResource(R.string.license_mit_holders),
+                                                    currentValue = stringResource(R.string.license_mit_holders, licenseYearRange),
                                                     supportingNote = stringResource(R.string.license_mit_supporting_note),
                                                     onClick = { activeDialog = ActiveSettingsDialog.LICENSE },
                                                     testTag = "setting_license_row"
@@ -2161,6 +2166,10 @@ fun SettingsModal(
         ActiveSettingsDialog.LICENSE -> {
             val effectiveRepo = PreferencesManager.DEFAULT_GITHUB_REPO
             val licenseUrl = if (effectiveRepo.endsWith("/")) "${effectiveRepo}blob/main/LICENSE" else "$effectiveRepo/blob/main/LICENSE"
+            val licenseYearRange = remember {
+                val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+                if (currentYear > 2026) "2026-$currentYear" else "2026"
+            }
             AlertDialog(
                 onDismissRequest = { activeDialog = null },
                 title = {
@@ -2183,7 +2192,7 @@ fun SettingsModal(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = stringResource(R.string.license_mit_full_text),
+                                text = stringResource(R.string.license_mit_full_text, licenseYearRange),
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = FontFamily.Monospace,
                                     color = contentColor,
