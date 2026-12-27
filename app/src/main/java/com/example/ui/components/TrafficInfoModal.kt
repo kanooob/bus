@@ -1,11 +1,13 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,12 +65,90 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.model.IdelisPeriod
 import com.example.data.model.TrafficAlert
 import com.example.ui.theme.StatusDelayed
 import com.example.ui.theme.StatusGreen
 import java.util.Locale
+
+private class HornPlaybackController(context: Context) {
+    private val appContext = context.applicationContext
+    private var mediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var isPressed: Boolean = false
+
+    fun start() {
+        isPressed = true
+        try {
+            val player = mediaPlayer ?: createPlayer().also { mediaPlayer = it } ?: return
+            if (!isPressed) return
+            player.seekTo(0)
+            if (!player.isPlaying) {
+                player.start()
+            }
+        } catch (_: Exception) {
+            releasePlayer()
+        }
+    }
+
+    fun stop() {
+        isPressed = false
+        try {
+            mediaPlayer?.let { player ->
+                if (player.isPlaying) {
+                    player.pause()
+                }
+                player.seekTo(0)
+            }
+        } catch (_: Exception) {
+            releasePlayer()
+        }
+    }
+
+    fun release() {
+        isPressed = false
+        releasePlayer()
+    }
+
+    private fun createPlayer(): MediaPlayer? {
+        return MediaPlayer.create(appContext, R.raw.gong_pi_ton_bus)?.apply {
+            isLooping = true
+            setOnCompletionListener { player ->
+                if (isPressed) {
+                    try {
+                        player.seekTo(0)
+                        player.start()
+                    } catch (_: Exception) {
+                        releasePlayer()
+                    }
+                }
+            }
+            setOnErrorListener { _, _, _ ->
+                releasePlayer()
+                true
+            }
+        }
+    }
+
+    private fun releasePlayer() {
+        val player = mediaPlayer
+        mediaPlayer = null
+        try {
+            player?.let {
+                if (it.isPlaying) {
+                    it.stop()
+                }
+                it.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -94,51 +174,22 @@ fun TrafficInfoModal(
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isHornPressed by remember { mutableStateOf(false) }
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val hornController = remember(context) { HornPlaybackController(context) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner, hornController) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isHornPressed = false
+                hornController.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            try {
-                mediaPlayer?.let {
-                    if (it.isPlaying) {
-                        it.stop()
-                    }
-                    it.release()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-            mediaPlayer = null
-        }
-    }
-
-    fun startHorn() {
-        try {
-            if (mediaPlayer == null) {
-                mediaPlayer = MediaPlayer.create(context, R.raw.gong_pi_ton_bus)?.apply {
-                    isLooping = true
-                }
-            }
-            mediaPlayer?.let { player ->
-                player.seekTo(0)
-                player.start()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    fun stopHorn() {
-        try {
-            mediaPlayer?.let { player ->
-                if (player.isPlaying) {
-                    player.pause()
-                    player.seekTo(0)
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            isHornPressed = false
+            hornController.release()
         }
     }
 
@@ -146,7 +197,8 @@ fun TrafficInfoModal(
 
     ModalBottomSheet(
         onDismissRequest = {
-            stopHorn()
+            isHornPressed = false
+            hornController.stop()
             onDismissRequest()
         },
         sheetState = sheetState,
@@ -214,19 +266,25 @@ fun TrafficInfoModal(
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isHornPressed = true
-                                        startHorn()
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            isHornPressed = false
-                                            stopHorn()
-                                        }
+                            .pointerInput(hornController) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    isHornPressed = true
+                                    hornController.start()
+                                    try {
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val active = event.changes.firstOrNull { it.id == down.id }
+                                            if (active != null && active.pressed) {
+                                                active.consume()
+                                            }
+                                        } while (active != null && active.pressed)
+                                    } finally {
+                                        isHornPressed = false
+                                        hornController.stop()
                                     }
-                                )
+                                }
                             }
                             .testTag("klaxon_button"),
                         contentAlignment = Alignment.Center
@@ -251,7 +309,8 @@ fun TrafficInfoModal(
 
                     IconButton(
                         onClick = {
-                            stopHorn()
+                            isHornPressed = false
+                            hornController.stop()
                             onDismissRequest()
                         }
                     ) {

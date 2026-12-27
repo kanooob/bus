@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.LocationOn
@@ -113,9 +114,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -197,6 +200,7 @@ private enum class ActiveSettingsDialog {
     UPDATE_CHECK_FREQ,
     UPDATE_NETWORK,
     ABOUT,
+    LICENSE,
     BACKUP_RESTORE,
     NETWORK_API_CONFIG
 }
@@ -1108,6 +1112,18 @@ fun SettingsModal(
                                                     supportingNote = PreferencesManager.DEFAULT_GITHUB_REPO,
                                                     onClick = { activeDialog = ActiveSettingsDialog.ABOUT },
                                                     testTag = "setting_about_row"
+                                                )
+
+                                                SectionDivider()
+
+                                                // Licence MIT
+                                                SettingsOptionRow(
+                                                    icon = Icons.Default.Gavel,
+                                                    title = stringResource(R.string.license_mit_title),
+                                                    currentValue = stringResource(R.string.license_mit_holders),
+                                                    supportingNote = stringResource(R.string.license_mit_supporting_note),
+                                                    onClick = { activeDialog = ActiveSettingsDialog.LICENSE },
+                                                    testTag = "setting_license_row"
                                                 )
                                             }
                                         }
@@ -2115,6 +2131,89 @@ fun SettingsModal(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Voir les versions (Releases)")
+                        }
+
+                        OutlinedButton(
+                            onClick = { activeDialog = ActiveSettingsDialog.LICENSE },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_license_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Gavel,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.license_mit_title))
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { activeDialog = null }) {
+                        Text("Fermer")
+                    }
+                }
+            )
+        }
+
+        ActiveSettingsDialog.LICENSE -> {
+            val effectiveRepo = PreferencesManager.DEFAULT_GITHUB_REPO
+            val licenseUrl = if (effectiveRepo.endsWith("/")) "${effectiveRepo}blob/main/LICENSE" else "$effectiveRepo/blob/main/LICENSE"
+            AlertDialog(
+                onDismissRequest = { activeDialog = null },
+                title = {
+                    Text(
+                        text = stringResource(R.string.license_mit_title).uppercase(Locale.FRANCE),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .testTag("settings_license_dialog_content"),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.license_mit_full_text),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    color = contentColor,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                ),
+                                modifier = Modifier
+                                    .padding(12.dp)
+                                    .testTag("settings_license_full_text")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(licenseUrl)))
+                                } catch (_: Exception) {}
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_github_license_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.license_mit_open_github))
                         }
                     }
                 },
