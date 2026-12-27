@@ -315,19 +315,24 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
         private fun buildBadgeMap(
             context: Context,
             departures: List<DepartureComparison>,
-            allowNetworkOrDiskLoad: Boolean
+            allowNetworkOrDiskLoad: Boolean,
+            isLightTheme: Boolean = true
         ): Map<String, Bitmap> {
             val map = HashMap<String, Bitmap>(minOf(departures.size, ROW_DEFINITIONS.size))
             departures.take(ROW_DEFINITIONS.size).forEachIndexed { idx, dep ->
-                val badgeBitmap = if (allowNetworkOrDiskLoad) {
-                    IdelisWidgetHelper.loadLineIconBitmap(dep.iconUrl, context)
+                val badgeBitmap = if (com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(dep.lineRef)) {
+                    IdelisWidgetHelper.createOvaligneBadgeBitmap(context, isLightTheme = isLightTheme)
                 } else {
-                    IdelisWidgetHelper.getCachedLineIconBitmap(dep.iconUrl)
-                } ?: IdelisWidgetHelper.createLineBadgeBitmap(
-                    lineRef = dep.lineRef,
-                    routeColorHex = dep.routeColorHex,
-                    routeTextColorHex = dep.routeTextColorHex
-                )
+                    if (allowNetworkOrDiskLoad) {
+                        IdelisWidgetHelper.loadLineIconBitmap(dep.iconUrl, context)
+                    } else {
+                        IdelisWidgetHelper.getCachedLineIconBitmap(dep.iconUrl)
+                    } ?: IdelisWidgetHelper.createLineBadgeBitmap(
+                        lineRef = dep.lineRef,
+                        routeColorHex = dep.routeColorHex,
+                        routeTextColorHex = dep.routeTextColorHex
+                    )
+                }
                 map["${idx}_${dep.id}"] = badgeBitmap
             }
             return map
@@ -472,11 +477,15 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                     views.setOnClickPendingIntent(def.rowId, openAppPendingIntent)
 
                     val badgeBitmap = badgeBitmaps["${index}_${dep.id}"]
-                        ?: IdelisWidgetHelper.createLineBadgeBitmap(
-                            lineRef = dep.lineRef,
-                            routeColorHex = dep.routeColorHex,
-                            routeTextColorHex = dep.routeTextColorHex
-                        )
+                        ?: if (com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(dep.lineRef)) {
+                            IdelisWidgetHelper.createOvaligneBadgeBitmap(context, isLightTheme = palette.isLight)
+                        } else {
+                            IdelisWidgetHelper.createLineBadgeBitmap(
+                                lineRef = dep.lineRef,
+                                routeColorHex = dep.routeColorHex,
+                                routeTextColorHex = dep.routeTextColorHex
+                            )
+                        }
                     views.setImageViewBitmap(def.badgeId, badgeBitmap)
 
                     views.setTextViewText(
@@ -543,7 +552,7 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                 ""
             }
             val safeWidgetId = if (config.appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) 0 else config.appWidgetId
-            val badgeBitmaps = buildBadgeMap(context, filtered, allowNetworkOrDiskLoad = false)
+            val badgeBitmaps = buildBadgeMap(context, filtered, allowNetworkOrDiskLoad = false, isLightTheme = palette.isLight)
             val openAppIntent = createOpenAppPendingIntent(
                 context = context,
                 appWidgetId = safeWidgetId,
@@ -696,7 +705,7 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                 emptyList()
             }
             val syncBadges = if (syncDepartures.isNotEmpty()) {
-                buildBadgeMap(context, syncDepartures, allowNetworkOrDiskLoad = false)
+                buildBadgeMap(context, syncDepartures, allowNetworkOrDiskLoad = false, isLightTheme = palette.isLight)
             } else {
                 emptyMap()
             }
@@ -868,7 +877,7 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                         allowNetworkBadges = true
                     }
 
-                    val badgeBitmaps = buildBadgeMap(context, widgetDepartures, allowNetworkOrDiskLoad = allowNetworkBadges)
+                    val badgeBitmaps = buildBadgeMap(context, widgetDepartures, allowNetworkOrDiskLoad = allowNetworkBadges, isLightTheme = palette.isLight)
 
                     pushMultiSizeWidgetUpdate(
                         context = context,
@@ -916,7 +925,7 @@ class IdelisAppWidgetProvider : AppWidgetProvider() {
                     } else {
                         emptyList()
                     }
-                    val fallbackBadges = buildBadgeMap(context, fallbackDeps, allowNetworkOrDiskLoad = false)
+                    val fallbackBadges = buildBadgeMap(context, fallbackDeps, allowNetworkOrDiskLoad = false, isLightTheme = palette.isLight)
                     val updatedTimeStr = timeFormat.format(Date())
                     val fallbackStatus = if (fallbackDeps.isNotEmpty()) {
                         "Hors ligne (cache) • $updatedTimeStr$filterBadge"

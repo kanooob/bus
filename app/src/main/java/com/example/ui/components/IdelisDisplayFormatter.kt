@@ -99,6 +99,8 @@ object IdelisDisplayFormatter {
             clean.equals("COXI", ignoreCase = true) ||
                 clean.equals("COX", ignoreCase = true) ||
                 clean.equals("COXITIS", ignoreCase = true) -> "Coxitis"
+            com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(clean) ->
+                com.example.data.remote.GtfsScheduleIndex.OVALIGNE_DISPLAY_NAME
             clean.startsWith("Ligne ", ignoreCase = true) -> {
                 val suffix = clean.substring(6).trim()
                 "Ligne ${suffix.uppercase(Locale.FRANCE)}"

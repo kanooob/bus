@@ -1634,8 +1634,12 @@ class TransitBoardViewModel(
 
     private fun buildSkeletonRouteDetail(departure: DepartureComparison): RouteLineDetail {
         val lineCode = departure.lineRef.trim().ifBlank { departure.lineName.trim() }
-        val cleanLabel = departure.lineName.ifBlank {
-            if (lineCode.isNotBlank()) "Ligne $lineCode" else "Ligne de bus"
+        val cleanLabel = when {
+            com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(lineCode) ->
+                com.example.data.remote.GtfsScheduleIndex.OVALIGNE_DISPLAY_NAME
+            departure.lineName.isNotBlank() -> departure.lineName
+            lineCode.isNotBlank() -> com.example.ui.components.IdelisDisplayFormatter.formatLineLabel(lineCode)
+            else -> "Ligne de bus"
         }
         val cleanDest = departure.destinationName.trim().ifBlank { cleanLabel }
         return RouteLineDetail(
@@ -1802,24 +1806,77 @@ class TransitBoardViewModel(
     /**
      * Permet à l'utilisateur de cliquer sur n'importe quel arrêt de l'itinéraire
      * pour voir immédiatement la page des prochains bus qui y arrivent.
+     * Utilise le matching générique (abréviations, accents, préfixes génériques comme "Lycée", "Place", etc.)
+     * pour retrouver l'arrêt officiel même lorsque le libellé diffère entre sources.
      */
     fun selectStopFromRouteDetail(stopName: String) {
-        val canonical = IdelisRepository.getCanonicalStopName(stopName)
-        val cachedServing = IdelisRepository.globalServingsByStopName[canonical.lowercase(Locale.ROOT)]?.firstOrNull()
-        val match = _uiState.value.allStops.firstOrNull {
-            it.stopName.equals(stopName, ignoreCase = true) ||
-                it.stopName.equals(canonical, ignoreCase = true) ||
-                IdelisRepository.getCanonicalStopName(it.stopName).equals(canonical, ignoreCase = true)
-        } ?: IdelisRepository.buildWebStop(
-            webStop = com.example.data.model.IdelisWebStop(
-                pole = cachedServing?.pole?.takeIf { it.isNotBlank() } ?: canonical,
-                name = stopName
-            ),
-            lat = cachedServing?.lat ?: 0.0,
-            lon = cachedServing?.lon ?: 0.0
+        val match = resolveStopForRouteSelection(
+            stopName = stopName,
+            allStops = _uiState.value.allStops,
+            downloadedStopsCache = IdelisRepository.globalDownloadedStopsCache,
+            servingsByStopName = IdelisRepository.globalServingsByStopName
         )
         clearSelectedRouteDetail()
         selectStop(match)
+    }
+
+    internal fun resolveStopForRouteSelection(
+        stopName: String,
+        allStops: List<GtfsStop>,
+        downloadedStopsCache: List<com.example.data.remote.StopServing> = IdelisRepository.globalDownloadedStopsCache,
+        servingsByStopName: Map<String, List<com.example.data.remote.StopServing>> = IdelisRepository.globalServingsByStopName
+    ): GtfsStop {
+        val canonical = IdelisRepository.getCanonicalStopName(stopName)
+        val canonLower = canonical.lowercase(Locale.ROOT)
+
+        // 1. Correspondance exacte / canonique dans les arrêts déjà chargés
+        allStops.firstOrNull {
+            it.stopName.equals(stopName, ignoreCase = true) ||
+                it.stopName.equals(canonical, ignoreCase = true) ||
+                IdelisRepository.getCanonicalStopName(it.stopName).equals(canonical, ignoreCase = true)
+        }?.let { return it }
+
+        // 2. Correspondance souple par similarité (ex: "Saint-John Perse" -> "Lycée Saint John Perse", "St Jammes" -> "Saint-Jammes")
+        com.example.data.repository.StopSearchMatcher.selectBestMatchingItem(
+            targetStopName = stopName,
+            items = allStops,
+            nameSelector = { it.stopName },
+            secondaryNameSelector = { it.parentStation }
+        )?.let { return it }
+
+        // 3. Correspondance exacte / souple dans le référentiel OpenDataSoft
+        val exactServing = servingsByStopName[canonLower]?.firstOrNull { !it.pole.isNullOrBlank() }
+            ?: servingsByStopName[canonLower]?.firstOrNull()
+        val cachedServing = exactServing
+            ?: com.example.data.repository.StopSearchMatcher.selectBestMatchingItem(
+                targetStopName = stopName,
+                items = downloadedStopsCache.sortedByDescending { !it.pole.isNullOrBlank() && it.lat != 0.0 && it.lon != 0.0 },
+                nameSelector = { it.stopName },
+                secondaryNameSelector = { it.pole }
+            )
+        if (cachedServing != null) {
+            val resolvedName = cachedServing.stopName.trim().ifBlank { stopName }
+            val resolvedPole = cachedServing.pole?.trim()?.takeIf { it.isNotBlank() }
+                ?: IdelisRepository.getCanonicalStopName(resolvedName)
+            return IdelisRepository.buildWebStop(
+                webStop = com.example.data.model.IdelisWebStop(
+                    pole = resolvedPole,
+                    name = resolvedName
+                ),
+                lat = cachedServing.lat,
+                lon = cachedServing.lon
+            )
+        }
+
+        // 4. Repli ultime si absent de tous les caches locaux (l'autocomplétion idelis.fr résoudra ensuite)
+        return IdelisRepository.buildWebStop(
+            webStop = com.example.data.model.IdelisWebStop(
+                pole = canonical,
+                name = stopName
+            ),
+            lat = 0.0,
+            lon = 0.0
+        )
     }
 
 

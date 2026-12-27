@@ -480,6 +480,7 @@ class IdelisWebScraperService(
             val lineName = when {
                 lineRef.equals("F", ignoreCase = true) -> "Fébus"
                 lineRef.equals("COXI", ignoreCase = true) -> "Coxitis"
+                GtfsScheduleIndex.isOvaligneLineCode(lineRef) -> GtfsScheduleIndex.OVALIGNE_DISPLAY_NAME
                 lineRef.startsWith("Ligne", ignoreCase = true) -> lineRef
                 else -> "Ligne $lineRef"
             }
@@ -1239,7 +1240,9 @@ class IdelisWebScraperService(
                     (src?.contains("ligne", ignoreCase = true) == true) ||
                     alt.contains("Ligne", ignoreCase = true) ||
                     alt.equals("Fébus", ignoreCase = true) ||
-                    alt.equals("Coxitis", ignoreCase = true)
+                    alt.equals("Coxitis", ignoreCase = true) ||
+                    alt.contains("Ovaligne", ignoreCase = true) ||
+                    (src?.contains("ovalig", ignoreCase = true) == true)
 
                 if (looksLikeLinePicto) {
                     if (src != null && !pictos.contains(src)) {
@@ -1260,8 +1263,13 @@ class IdelisWebScraperService(
                         .removePrefix("Ligne ")
                         .removePrefix("ligne ")
                         .trim()
-                    if (code.isNotBlank() && code.length <= 6 && !lineRefs.contains(code.uppercase(Locale.ROOT))) {
-                        lineRefs.add(code.uppercase(Locale.ROOT))
+                    val normalizedCode = when {
+                        GtfsScheduleIndex.isOvaligneLineCode(code) -> GtfsScheduleIndex.OVALIGNE_LINE_CODE
+                        code.isNotBlank() && code.length <= 6 -> code.uppercase(Locale.ROOT)
+                        else -> ""
+                    }
+                    if (normalizedCode.isNotBlank() && !lineRefs.contains(normalizedCode)) {
+                        lineRefs.add(normalizedCode)
                     }
                 }
             }
@@ -1325,6 +1333,9 @@ class IdelisWebScraperService(
         }
         if (alt.equals("Fébus", ignoreCase = true) || alt.equals("Febus", ignoreCase = true)) return "F"
         if (alt.equals("Coxitis", ignoreCase = true)) return "COXI"
+        if (alt.contains("Ovaligne", ignoreCase = true) || GtfsScheduleIndex.isOvaligneLineCode(alt)) {
+            return GtfsScheduleIndex.OVALIGNE_LINE_CODE
+        }
         if (src != null) {
             val fileMatch = Regex("""/([A-Za-z0-9_-]+)\.(png|jpg|jpeg|svg|webp)""", RegexOption.IGNORE_CASE).find(src)
             if (fileMatch != null) {
@@ -1333,6 +1344,9 @@ class IdelisWebScraperService(
                     .removePrefix("ligne_")
                     .removePrefix("line_")
                     .uppercase(Locale.ROOT)
+                if (GtfsScheduleIndex.isOvaligneLineCode(code)) {
+                    return GtfsScheduleIndex.OVALIGNE_LINE_CODE
+                }
                 if (code.length in 1..6) {
                     return code
                 }
@@ -1399,6 +1413,9 @@ class IdelisWebScraperService(
         }
         if (alt.equals("Fébus", ignoreCase = true) || alt.equals("Febus", ignoreCase = true)) return "F"
         if (alt.equals("Coxitis", ignoreCase = true)) return "COXI"
+        if (alt.contains("Ovaligne", ignoreCase = true) || GtfsScheduleIndex.isOvaligneLineCode(alt)) {
+            return GtfsScheduleIndex.OVALIGNE_LINE_CODE
+        }
 
         // Ex: /fileadmin/user_upload/pictos/F.png ou picto_T1.png -> "F" / "T1"
         if (src != null) {
@@ -1412,14 +1429,22 @@ class IdelisWebScraperService(
                     .removePrefix("line_")
                     .removePrefix("line-")
                     .uppercase(Locale.ROOT)
+                if (GtfsScheduleIndex.isOvaligneLineCode(cleaned)) {
+                    return GtfsScheduleIndex.OVALIGNE_LINE_CODE
+                }
                 if (cleaned.isNotBlank()) return cleaned
             }
         }
 
-        // Fallback texte (supporte F, T1..T99, N1, FLEX1, 5..99, COXI...)
-        val textMatch = Regex("""\b(COXI|[A-Z]\d{1,2}|\d{1,2}|[A-Z]{2,5}\d{0,2}|[A-Z])\b""", RegexOption.IGNORE_CASE)
+        // Fallback texte (supporte F, T1..T99, N1, FLEX1, 5..99, COXI, OVALIGNE...)
+        val textMatch = Regex("""\b(OVALIGNE|OVALIG|OVAL|OVA|COXI|[A-Z]\d{1,2}|\d{1,2}|[A-Z]{2,5}\d{0,2}|[A-Z])\b""", RegexOption.IGNORE_CASE)
             .find(fallbackText)
-        return textMatch?.value?.uppercase(Locale.ROOT) ?: "BUS"
+        val matched = textMatch?.value?.uppercase(Locale.ROOT) ?: return "BUS"
+        return if (GtfsScheduleIndex.isOvaligneLineCode(matched)) {
+            GtfsScheduleIndex.OVALIGNE_LINE_CODE
+        } else {
+            matched
+        }
     }
 
     internal fun parseDirectionAndQuai(text: String): Pair<String, String?> {
@@ -1519,7 +1544,11 @@ class IdelisWebScraperService(
             "13" -> "#F4511E"
             "14" -> "#43A047"
             "COXI" -> "#8C935D"
-            else -> "#${com.example.data.repository.IdelisRepository.deterministicColorHex(lineRef)}"
+            else -> if (GtfsScheduleIndex.isOvaligneLineCode(lineRef)) {
+                "#${GtfsScheduleIndex.OVALIGNE_COLOR_HEX}"
+            } else {
+                "#${com.example.data.repository.IdelisRepository.deterministicColorHex(lineRef)}"
+            }
         }
     }
 }

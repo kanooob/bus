@@ -98,6 +98,13 @@ object RecapShareImageGenerator {
         iconUrl: String?
     ): Bitmap? {
         if (lineRef.isNullOrBlank() && iconUrl.isNullOrBlank()) return null
+        if (lineRef != null && com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(lineRef)) {
+            return com.example.ui.widget.IdelisWidgetHelper.createOvaligneBadgeBitmap(
+                context = context,
+                isLightTheme = false,
+                targetSize = 256
+            )
+        }
         val resolvedUrl = iconUrl?.takeIf { it.isNotBlank() }
             ?: lineRef?.let { IdelisRepository.resolveLineIconUrl(it) }
             ?: return null

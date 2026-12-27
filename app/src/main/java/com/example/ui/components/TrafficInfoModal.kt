@@ -494,28 +494,52 @@ fun TrafficInfoModal(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        alert.affectedLinePictos.forEach { pictoUrl ->
-                                            IdelisLinePictoImage(
-                                                iconUrl = pictoUrl,
-                                                contentDescription = "Picto ligne impactée",
-                                                size = 28.dp
-                                            )
-                                        }
-                                        if (alert.affectedLinePictos.isEmpty()) {
-                                            alert.affectedLines.forEach { line ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(percent = 30))
-                                                        .background(StatusDelayed.copy(alpha = 0.16f))
-                                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Ligne $line",
-                                                        color = StatusDelayed,
-                                                        fontWeight = FontWeight.Black,
-                                                        fontSize = 11.sp
-                                                    )
+                                        if (alert.affectedLines.isNotEmpty()) {
+                                            alert.affectedLines.forEachIndexed { idx, line ->
+                                                val isOvaligne = com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(line)
+                                                val pictoUrl = alert.affectedLinePictos.getOrNull(idx)
+                                                when {
+                                                    isOvaligne -> {
+                                                        IdelisLineIconBadge(
+                                                            lineRef = line,
+                                                            iconUrl = pictoUrl,
+                                                            routeColor = Color(0xFF005A2B),
+                                                            routeTextColor = Color.White,
+                                                            size = 28.dp,
+                                                            contentDescription = "Picto ligne Ovaligne"
+                                                        )
+                                                    }
+                                                    !pictoUrl.isNullOrBlank() -> {
+                                                        IdelisLinePictoImage(
+                                                            iconUrl = pictoUrl,
+                                                            contentDescription = "Picto ligne $line",
+                                                            size = 28.dp
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(percent = 30))
+                                                                .background(StatusDelayed.copy(alpha = 0.16f))
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = IdelisDisplayFormatter.formatLineLabel(line),
+                                                                color = StatusDelayed,
+                                                                fontWeight = FontWeight.Black,
+                                                                fontSize = 11.sp
+                                                            )
+                                                        }
+                                                    }
                                                 }
+                                            }
+                                        } else {
+                                            alert.affectedLinePictos.forEach { pictoUrl ->
+                                                IdelisLinePictoImage(
+                                                    iconUrl = pictoUrl,
+                                                    contentDescription = "Picto ligne impactée",
+                                                    size = 28.dp
+                                                )
                                             }
                                         }
                                     }

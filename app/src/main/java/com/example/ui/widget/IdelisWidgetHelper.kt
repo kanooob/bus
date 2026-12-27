@@ -284,6 +284,66 @@ object IdelisWidgetHelper {
     }
 
     /**
+     * Génère le badge Ovaligne officiel à partir de l'image embarquée `ic_line_ovaligne`
+     * posée sur un fond clair adapté au thème (plus doux en sombre, très clair en clair).
+     */
+    fun createOvaligneBadgeBitmap(
+        context: Context,
+        isLightTheme: Boolean,
+        targetSize: Int = 96
+    ): Bitmap {
+        val size = targetSize.coerceAtLeast(32)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val cornerRadius = size * 0.30f
+        val inset = (size * 0.02f).coerceAtLeast(1f)
+        val rect = RectF(inset, inset, size - inset, size - inset)
+
+        val bgColor = if (isLightTheme) {
+            Color.parseColor("#F3F7F4")
+        } else {
+            Color.parseColor("#D3DDD5")
+        }
+        val borderColor = if (isLightTheme) {
+            Color.parseColor("#D0DFD4")
+        } else {
+            Color.parseColor("#8C9EB5A3")
+        }
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = bgColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = borderColor
+            style = Paint.Style.STROKE
+            strokeWidth = (size * 0.025f).coerceAtLeast(1f)
+        }
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
+
+        val logo = runCatching {
+            BitmapFactory.decodeResource(context.resources, com.example.R.drawable.ic_line_ovaligne)
+        }.getOrNull()
+        if (logo != null) {
+            val pad = size * 0.10f
+            val availW = (size - 2f * pad).coerceAtLeast(1f)
+            val availH = (size - 2f * pad).coerceAtLeast(1f)
+            val scale = minOf(availW / logo.width.coerceAtLeast(1), availH / logo.height.coerceAtLeast(1))
+            val drawW = logo.width * scale
+            val drawH = logo.height * scale
+            val left = (size - drawW) / 2f
+            val top = (size - drawH) / 2f
+            val destRect = RectF(left, top, left + drawW, top + drawH)
+            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(logo, null, destRect, logoPaint)
+            logo.recycle()
+        }
+        return bitmap
+    }
+
+    /**
      * La pastille horaire passe en rouge uniquement lorsque le bus est en temps réel
      * et arrive dans moins de 2 minutes (0 ou 1 min), jamais à cause d'un simple retard.
      */

@@ -354,11 +354,18 @@ object GtfsScheduleIndex {
         return emptyList()
     }
 
-    internal fun buildLineCodeAliases(rawCode: String): List<String> {
-        val trimmed = rawCode.trim()
-        if (trimmed.isBlank()) return emptyList()
-        val upper = trimmed.uppercase(Locale.ROOT)
-        val clean = upper
+    const val OVALIGNE_LINE_CODE = "OVALIGNE"
+    const val OVALIGNE_DISPLAY_NAME = "Ovaligne"
+    const val OVALIGNE_COLOR_HEX = "005A2B"
+    const val OVALIGNE_TEXT_COLOR_HEX = "FFFFFF"
+
+    private val OVALIGNE_EXACT_ALIASES = setOf(
+        "OVALIGNE", "OVALIG", "OVAL", "OVA", "OV"
+    )
+    private val OVALIGNE_VARIANT_REGEX = Regex("""^OVALIGNE[\s_-]*([AB])$""")
+
+    private fun stripLinePrefixes(rawCode: String): String {
+        return rawCode.trim().uppercase(Locale.ROOT)
             .removePrefix("LIGNE ")
             .removePrefix("LIGNE_")
             .removePrefix("LIGNE-")
@@ -373,9 +380,34 @@ object GtfsScheduleIndex {
             .removePrefix("PICTO-")
             .removePrefix("BUS ")
             .trim()
+    }
+
+    fun isOvaligneLineCode(rawCode: String): Boolean {
+        if (rawCode.isBlank()) return false
+        val clean = stripLinePrefixes(rawCode)
+            .removePrefix("NAVETTE ")
+            .removePrefix("NAVETTE_")
+            .removePrefix("NAVETTE-")
+            .trim()
+        return clean in OVALIGNE_EXACT_ALIASES || OVALIGNE_VARIANT_REGEX.matches(clean)
+    }
+
+    internal fun buildLineCodeAliases(rawCode: String): List<String> {
+        val trimmed = rawCode.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val upper = trimmed.uppercase(Locale.ROOT)
+        val clean = stripLinePrefixes(trimmed)
+        val cleanWithoutNavette = clean
+            .removePrefix("NAVETTE ")
+            .removePrefix("NAVETTE_")
+            .removePrefix("NAVETTE-")
+            .trim()
         return buildList {
             add(upper)
             if (clean.isNotBlank()) add(clean)
+            if (cleanWithoutNavette.isNotBlank() && cleanWithoutNavette != clean) {
+                add(cleanWithoutNavette)
+            }
             val noLPrefix = clean.removePrefix("L").takeIf {
                 clean.startsWith("L") && it.isNotBlank() && it.all { ch -> ch.isDigit() }
             }
@@ -406,6 +438,19 @@ object GtfsScheduleIndex {
                     add("NAVETTE")
                     add("NCV")
                 }
+            }
+            if (isOvaligneLineCode(clean)) {
+                val variantMatch = OVALIGNE_VARIANT_REGEX.matchEntire(cleanWithoutNavette)
+                if (variantMatch != null) {
+                    val letter = variantMatch.groupValues[1]
+                    add("OVALIGNE_$letter")
+                    add("OVALIGNE $letter")
+                }
+                add(OVALIGNE_LINE_CODE)
+                add("OVALIG")
+                add("OVAL")
+                add("OVA")
+                add("OV")
             }
         }.filter { it.isNotBlank() }.distinct()
     }
@@ -725,7 +770,14 @@ object GtfsScheduleIndex {
         val routeColorsByLine = HashMap<String, Pair<String, String>>()
         for ((routeId, meta) in routesMap) {
             val colorPair = meta.colorHex to meta.textColorHex
-            for (alias in buildLineCodeAliases(meta.shortName) + buildLineCodeAliases(routeId)) {
+            val aliases = buildLineCodeAliases(meta.shortName) +
+                buildLineCodeAliases(routeId) +
+                if (meta.longName.contains("ovaligne", ignoreCase = true)) {
+                    buildLineCodeAliases(OVALIGNE_LINE_CODE)
+                } else {
+                    emptyList()
+                }
+            for (alias in aliases) {
                 if (alias.isNotBlank()) {
                     routeColorsByLine.putIfAbsent(alias, colorPair)
                 }
@@ -806,12 +858,16 @@ object GtfsScheduleIndex {
             if (orderedClean.isEmpty()) continue
             interpolateMissingStopTimes(orderedArrMins, orderedDepMins)
 
-            val rawShort = routesMap[trip.routeId]?.shortName ?: trip.routeId
+            val routeMeta = routesMap[trip.routeId]
+            val rawShort = routeMeta?.shortName ?: trip.routeId
             val aliases = buildLineCodeAliases(rawShort)
             val lineKey = aliases.firstOrNull {
                 !it.startsWith("LIGNE") && !it.startsWith("CHRONOBUS") && !it.startsWith("TEMPORIS")
             } ?: aliases.firstOrNull() ?: continue
             rawRouteIdsByLine.getOrPut(lineKey) { HashSet() }.add(trip.routeId)
+            if (routeMeta?.longName?.contains("ovaligne", ignoreCase = true) == true) {
+                rawRouteIdsByLine.getOrPut(lineKey) { HashSet() }.add(OVALIGNE_LINE_CODE)
+            }
 
             val rawHead = trip.headsign.trim()
             val headsign = rawHead.ifBlank { orderedClean.last() }

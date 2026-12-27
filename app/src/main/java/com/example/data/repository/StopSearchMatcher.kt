@@ -12,6 +12,8 @@ import kotlin.math.min
  */
 object StopSearchMatcher {
 
+    const val DEFAULT_MIN_STOP_MATCH_SCORE = 0.78
+
     private val STOP_WORDS = setOf(
         "de", "du", "des", "la", "le", "les", "l", "d", "et", "en",
         "a", "au", "aux", "sur", "sous", "par", "pour",
@@ -23,8 +25,49 @@ object StopSearchMatcher {
         "pl", "place", "imp", "impasse", "all", "allee",
         "ch", "chemin", "rte", "route", "rond", "point",
         "cours", "parc", "centre", "zi", "zac", "mairie",
-        "lycee", "college", "ecole", "stade", "stades", "cite", "residence"
+        "lycee", "lycees", "college", "colleges", "ecole", "ecoles",
+        "stade", "stades", "cite", "residence", "lp",
+        "square", "esplanade", "galerie", "passage", "lotissement", "lot",
+        "batiment", "groupe", "scolaire", "institut", "eglise", "chapelle"
     )
+
+    private val TOKEN_ABBREVIATIONS = mapOf(
+        "st" to "saint",
+        "ste" to "sainte",
+        "av" to "avenue",
+        "ave" to "avenue",
+        "bd" to "boulevard",
+        "blvd" to "boulevard",
+        "boul" to "boulevard",
+        "pl" to "place",
+        "ch" to "chemin",
+        "chem" to "chemin",
+        "rte" to "route",
+        "imp" to "impasse",
+        "all" to "allee",
+        "res" to "residence",
+        "lp" to "lycee",
+        "fac" to "faculte",
+        "facs" to "faculte",
+        "facultes" to "faculte",
+        "univ" to "universite",
+        "hop" to "hopital",
+        "med" to "mediatheque",
+        "assoc" to "association",
+        "assocs" to "association",
+        "associations" to "association",
+        "adm" to "administrative",
+        "admin" to "administrative",
+        "stades" to "stade",
+        "halles" to "halle",
+        "lycees" to "lycee",
+        "colleges" to "college",
+        "ecoles" to "ecole",
+        "cliniques" to "clinique",
+        "mairies" to "mairie"
+    )
+
+    fun expandTokenAbbreviation(token: String): String = TOKEN_ABBREVIATIONS[token] ?: token
 
     val COMMUNE_PREFIX_REGEX = Regex(
         """^(PAU|LESCAR|LONS|BILL[ÈE]RE|BIZANOS|JURAN[ÇC]ON|SERRES[- ]CASTET|ARTIGUELOUTAN|MAZ[ÈE]RES[- ]LEZONS|MAZ[ÈE]RES|MORLA[ÀA]S|IDRON|SENDETS|OUSSE|L[ÉE]E|ARESSY|GELOS|GAN|LAROIN|POEY[- ]DE[- ]LESCAR|SAUVAGNON|MONTARDON|BOUILLON|UZOS|RONTIGNON|NARCASTET|MEILLON|ASSAT|BORDES|NOUSTY|ARTIX|SOUMOULOU|BOSDARROS|SIROS|BEYRIE|DENGUIN|AUSSEVIELLE|SAUVETERRE)\s*[-–]?\s+""",
@@ -197,6 +240,41 @@ object StopSearchMatcher {
         )
     }
 
+    fun scoreStopNamePair(targetRaw: String, candidateRaw: String): Double {
+        return scorePair(targetRaw, candidateRaw)
+    }
+
+    /**
+     * Sélectionne l'élément dont le nom correspond le mieux à [targetStopName] si son score
+     * atteint au moins [minScore] (gère les préfixes génériques omis comme "Lycée", les abréviations
+     * "St/Av/Bd/Pl/Ch/Imp", les accents, tirets et préfixes de commune).
+     */
+    fun <T> selectBestMatchingItem(
+        targetStopName: String,
+        items: Iterable<T>,
+        minScore: Double = DEFAULT_MIN_STOP_MATCH_SCORE,
+        nameSelector: (T) -> String,
+        secondaryNameSelector: ((T) -> String?)? = null
+    ): T? {
+        if (targetStopName.isBlank()) return null
+        var bestItem: T? = null
+        var bestScore = -1.0
+        for (item in items) {
+            val primaryScore = scorePair(targetStopName, nameSelector(item))
+            val secondary = secondaryNameSelector?.invoke(item)
+            val itemScore = if (!secondary.isNullOrBlank()) {
+                max(primaryScore, scorePair(targetStopName, secondary))
+            } else {
+                primaryScore
+            }
+            if (itemScore > bestScore) {
+                bestScore = itemScore
+                bestItem = item
+            }
+        }
+        return if (bestItem != null && bestScore >= minScore) bestItem else null
+    }
+
     private fun scorePair(targetRaw: String, candidateRaw: String): Double {
         val targetFullNorm = normalizeForComparison(targetRaw)
         val candFullNorm = normalizeForComparison(candidateRaw)
@@ -211,24 +289,29 @@ object StopSearchMatcher {
         val targetNoCity = normalizeForComparison(stripLeadingCommune(stripQuai(targetRaw)))
         val candNoCity = normalizeForComparison(stripLeadingCommune(stripQuai(candidateRaw)))
 
-        // Score par recoupement de mots significatifs (F1)
+        // Score par recoupement de mots significatifs (F1), complet et sans commune
         val targetTokens = tokenizeMeaningful(targetNoQuai)
         val candTokens = tokenizeMeaningful(candNoQuai)
+        val targetTokensNoCity = if (targetNoCity.isNotBlank()) tokenizeMeaningful(targetNoCity) else targetTokens
+        val candTokensNoCity = if (candNoCity.isNotBlank()) tokenizeMeaningful(candNoCity) else candTokens
 
-        val tokenF1 = if (targetTokens.isNotEmpty() && candTokens.isNotEmpty()) {
-            val matchedTarget = targetTokens.count { t -> candTokens.any { c -> tokensMatch(t, c) } }
-            val matchedCand = candTokens.count { c -> targetTokens.any { t -> tokensMatch(t, c) } }
-            val precision = matchedCand.toDouble() / candTokens.size
-            val recall = matchedTarget.toDouble() / targetTokens.size
-            if (precision + recall > 0.0) (2.0 * precision * recall) / (precision + recall) else 0.0
-        } else {
-            0.0
+        val expandedTargetNoCity = targetTokensNoCity.joinToString(" ") { expandTokenAbbreviation(it) }
+        val expandedCandNoCity = candTokensNoCity.joinToString(" ") { expandTokenAbbreviation(it) }
+        if (expandedTargetNoCity.isNotBlank() && expandedTargetNoCity == expandedCandNoCity) {
+            return 1.32
         }
+
+        val tokenF1Full = computeTokenF1(targetTokens, candTokens)
+        val tokenF1NoCity = computeTokenF1(targetTokensNoCity, candTokensNoCity)
+        val bestTokenF1 = max(tokenF1Full, tokenF1NoCity)
 
         // Similarité de Levenshtein normalisée (comparaison complète et sans commune)
         val charSimFull = normalizedLevenshtein(targetNoQuai, candNoQuai)
         val charSimNoCity = if (targetNoCity.isNotBlank() && candNoCity.isNotBlank()) {
-            normalizedLevenshtein(targetNoCity, candNoCity)
+            max(
+                normalizedLevenshtein(targetNoCity, candNoCity),
+                normalizedLevenshtein(expandedTargetNoCity, expandedCandNoCity)
+            )
         } else 0.0
         val bestCharSim = max(charSimFull, charSimNoCity)
 
@@ -236,9 +319,36 @@ object StopSearchMatcher {
         if (targetNoCity.isNotBlank() && targetNoCity == candNoCity) {
             bonus += 0.20
         } else if (targetNoCity.isNotBlank() && candNoCity.isNotBlank() &&
-            (candNoCity.contains(targetNoCity) || targetNoCity.contains(candNoCity))
+            (candNoCity.contains(targetNoCity) || targetNoCity.contains(candNoCity) ||
+                expandedCandNoCity.contains(expandedTargetNoCity) || expandedTargetNoCity.contains(expandedCandNoCity))
         ) {
             bonus += 0.08
+        }
+
+        // Bonus fort si tous les mots distinctifs (hors qualifiants génériques comme Lycée/Place/Mairie/Rue)
+        // correspondent des deux côtés, sans conflit de type générique (ex: "Saint-John Perse" <-> "Lycée Saint John Perse").
+        val targetDistinctive = targetTokensNoCity.filter { expandTokenAbbreviation(it) !in GENERIC_PLACE_WORDS }
+        val candDistinctive = candTokensNoCity.filter { expandTokenAbbreviation(it) !in GENERIC_PLACE_WORDS }
+        if (targetDistinctive.isNotEmpty() && candDistinctive.isNotEmpty()) {
+            val allTargetInCand = targetDistinctive.all { t -> candDistinctive.any { c -> tokensMatch(t, c) } }
+            val allCandInTarget = candDistinctive.all { c -> targetDistinctive.any { t -> tokensMatch(t, c) } }
+            if (allTargetInCand && allCandInTarget) {
+                val targetGeneric = targetTokensNoCity
+                    .map(::expandTokenAbbreviation)
+                    .filter { it in GENERIC_PLACE_WORDS }
+                    .toSet()
+                val candGeneric = candTokensNoCity
+                    .map(::expandTokenAbbreviation)
+                    .filter { it in GENERIC_PLACE_WORDS }
+                    .toSet()
+                val compatibleGenerics = targetGeneric.isEmpty() ||
+                    candGeneric.isEmpty() ||
+                    targetGeneric.containsAll(candGeneric) ||
+                    candGeneric.containsAll(targetGeneric)
+                if (compatibleGenerics) {
+                    bonus += 0.24
+                }
+            }
         }
 
         // Bonus léger si le même quai est mentionné des deux côtés
@@ -248,7 +358,16 @@ object StopSearchMatcher {
             bonus += 0.05
         }
 
-        return 0.60 * tokenF1 + 0.40 * bestCharSim + bonus
+        return 0.60 * bestTokenF1 + 0.40 * bestCharSim + bonus
+    }
+
+    private fun computeTokenF1(targetTokens: List<String>, candTokens: List<String>): Double {
+        if (targetTokens.isEmpty() || candTokens.isEmpty()) return 0.0
+        val matchedTarget = targetTokens.count { t -> candTokens.any { c -> tokensMatch(t, c) } }
+        val matchedCand = candTokens.count { c -> targetTokens.any { t -> tokensMatch(t, c) } }
+        val precision = matchedCand.toDouble() / candTokens.size
+        val recall = matchedTarget.toDouble() / targetTokens.size
+        return if (precision + recall > 0.0) (2.0 * precision * recall) / (precision + recall) else 0.0
     }
 
     private fun tokenizeMeaningful(normalizedText: String): List<String> {
@@ -259,17 +378,20 @@ object StopSearchMatcher {
 
     private fun tokensMatch(a: String, b: String): Boolean {
         if (a == b) return true
-        // Abréviations courantes (ex: "f" pour "francois", "av" pour "avenue", "pl" pour "place", "bd" pour "boulevard")
-        if (a.length == 1 && b.startsWith(a)) return true
-        if (b.length == 1 && a.startsWith(b)) return true
-        if (a.length >= 2 && b.length >= 2 && (a.startsWith(b) || b.startsWith(a)) &&
-            min(a.length, b.length).toDouble() / max(a.length, b.length) >= 0.45
+        val expA = expandTokenAbbreviation(a)
+        val expB = expandTokenAbbreviation(b)
+        if (expA == expB) return true
+        // Abréviations d'une lettre (ex: "f" pour "francois") et préfixes significatifs
+        if (expA.length == 1 && expB.startsWith(expA)) return true
+        if (expB.length == 1 && expA.startsWith(expB)) return true
+        if (expA.length >= 2 && expB.length >= 2 && (expA.startsWith(expB) || expB.startsWith(expA)) &&
+            min(expA.length, expB.length).toDouble() / max(expA.length, expB.length) >= 0.45
         ) {
             return true
         }
-        val maxLen = max(a.length, b.length)
+        val maxLen = max(expA.length, expB.length)
         if (maxLen >= 4) {
-            val dist = levenshteinDistance(a, b)
+            val dist = levenshteinDistance(expA, expB)
             return dist <= 1 || (maxLen >= 7 && dist <= 2)
         }
         return false

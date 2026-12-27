@@ -325,13 +325,20 @@ class IdelisRepository(
         if (!openDataPole.isNullOrBlank()) {
             return openDataPole
         }
-        val fuzzyOpenData = (globalDownloadedStopsCache.ifEmpty { downloadedStopsCache })
+        val cachedWithPole = (globalDownloadedStopsCache.ifEmpty { downloadedStopsCache })
+            .filter { !it.pole.isNullOrBlank() }
+        val fuzzyOpenData = cachedWithPole
             .firstOrNull { serving ->
-                !serving.pole.isNullOrBlank() &&
-                    getCanonicalStopName(serving.stopName).equals(canonLower, ignoreCase = true)
+                getCanonicalStopName(serving.stopName).equals(canonLower, ignoreCase = true)
             }
             ?.pole
             ?.trim()
+            ?: StopSearchMatcher.selectBestMatchingItem(
+                targetStopName = raw,
+                items = cachedWithPole,
+                nameSelector = { it.stopName },
+                secondaryNameSelector = { it.pole }
+            )?.pole?.trim()
         if (!fuzzyOpenData.isNullOrBlank()) {
             return fuzzyOpenData
         }
@@ -609,6 +616,13 @@ class IdelisRepository(
                         add("COX")
                         add("COXITIS")
                     }
+                }
+                if (GtfsScheduleIndex.isOvaligneLineCode(clean)) {
+                    add(GtfsScheduleIndex.OVALIGNE_LINE_CODE)
+                    add("OVALIG")
+                    add("OVAL")
+                    add("OVA")
+                    add("OV")
                 }
             }.distinct()
 
@@ -1351,8 +1365,11 @@ class IdelisRepository(
     fun reenrichNotServedEntriesWithCurrentCaches(entries: List<NotServedEntry>): List<NotServedEntry> {
         if (entries.isEmpty()) return entries
         return entries.map { entry ->
-            val officialColor = (globalOfficialRoutesMap[entry.lineRef.uppercase()] ?: officialRoutesMap[entry.lineRef.uppercase()])
-                ?.colorHex?.takeIf { it.isNotBlank() }
+            val aliases = GtfsScheduleIndex.buildLineCodeAliases(entry.lineRef)
+            val officialColor = aliases.firstNotNullOfOrNull { alias ->
+                (globalOfficialRoutesMap[alias] ?: officialRoutesMap[alias])
+                    ?.colorHex?.takeIf { it.isNotBlank() }
+            }
             val officialIcon = resolveLineIconUrl(entry.lineRef) ?: entry.linePictoUrl
             entry.copy(
                 lineColorHex = officialColor ?: entry.lineColorHex,
@@ -1890,6 +1907,7 @@ class IdelisRepository(
                         "11" -> "BILLÈRE Château d'Este"
                         "12" -> "LESCAR Quartier Libre"
                         "COXI" -> "Navette Centre Ville Gratuite"
+                        "OVALIGNE", "OVALIG", "OVAL", "OVA", "OV" -> "Stade du Hameau"
                         else -> "Terminus $lineCode"
                     }
                     StopServing(
@@ -2697,7 +2715,9 @@ class IdelisRepository(
             "16" -> Pair("008288", "FFFFFF")
             "17" -> Pair("ED694B", "FFFFFF")
             "COXI" -> Pair("F39200", "FFFFFF")
-            else -> {
+            else -> if (GtfsScheduleIndex.isOvaligneLineCode(lineRef)) {
+                Pair(GtfsScheduleIndex.OVALIGNE_COLOR_HEX, GtfsScheduleIndex.OVALIGNE_TEXT_COLOR_HEX)
+            } else {
                 val hex = deterministicColorHex(lineRef)
                 Pair(hex, computeContrastTextHex(hex))
             }

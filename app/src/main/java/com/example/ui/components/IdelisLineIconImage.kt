@@ -5,10 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,12 +25,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.remote.GtfsScheduleIndex
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
@@ -298,6 +306,34 @@ fun IdelisLineIconBadge(
     contentDescription: String = "Icône officielle ligne $lineRef",
     modifier: Modifier = Modifier
 ) {
+    val isOvaligne = remember(lineRef) {
+        GtfsScheduleIndex.isOvaligneLineCode(lineRef)
+    }
+    if (isOvaligne) {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val badgeBg = if (isDark) Color(0xFFD3DDD5) else Color(0xFFF3F7F4)
+        val badgeBorder = if (isDark) Color(0xFF9EB5A3).copy(alpha = 0.55f) else Color(0xFFD0DFD4)
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(IconSquircleShape)
+                .background(badgeBg)
+                .border(width = 1.dp, color = badgeBorder, shape = IconSquircleShape)
+                .testTag("ovaligne_icon_badge"),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_line_ovaligne),
+                contentDescription = contentDescription,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(size * 0.08f),
+                contentScale = ContentScale.Fit
+            )
+        }
+        return
+    }
+
     val context = LocalContext.current
     val resolvedIconUrl = remember(lineRef, iconUrl) {
         val isCoxi = lineRef.equals("COXI", ignoreCase = true) ||

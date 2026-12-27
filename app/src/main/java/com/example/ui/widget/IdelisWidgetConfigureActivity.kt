@@ -1737,9 +1737,11 @@ private data class WidgetPreviewOutcome(
 )
 
 private fun formatWidgetLineChipLabel(lineCode: String): String {
-    return when (lineCode) {
-        "F" -> "Fébus (F)"
-        "COXI" -> "Coxitis"
+    return when {
+        lineCode == "F" -> "Fébus (F)"
+        lineCode == "COXI" -> "Coxitis"
+        com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(lineCode) ->
+            com.example.data.remote.GtfsScheduleIndex.OVALIGNE_DISPLAY_NAME
         else -> "Ligne $lineCode"
     }
 }

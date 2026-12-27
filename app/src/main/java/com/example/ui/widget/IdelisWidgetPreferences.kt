@@ -118,6 +118,8 @@ object IdelisWidgetPreferences {
         return when {
             noL == "F" || noL == "FÉBUS" || noL == "FEBUS" -> "F"
             noL == "COXI" || noL == "COX" || noL == "COXITIS" || noL == "NAVETTE" || noL == "NCV" -> "COXI"
+            com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(noL) ->
+                com.example.data.remote.GtfsScheduleIndex.OVALIGNE_LINE_CODE
             noL.all { it.isDigit() } -> noL.trimStart('0').ifEmpty { "0" }
             else -> noL
         }
@@ -133,6 +135,7 @@ object IdelisWidgetPreferences {
                 Triple(2, normalizedCode.toIntOrNull() ?: Int.MAX_VALUE, normalizedCode)
             }
             normalizedCode == "COXI" -> Triple(3, 0, normalizedCode)
+            normalizedCode == com.example.data.remote.GtfsScheduleIndex.OVALIGNE_LINE_CODE -> Triple(3, 1, normalizedCode)
             else -> {
                 val digitsSuffix = normalizedCode.takeLastWhile { it.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE
                 Triple(4, digitsSuffix, normalizedCode)
@@ -142,6 +145,7 @@ object IdelisWidgetPreferences {
 
     fun isValidCommercialLineCode(raw: String): Boolean {
         val code = normalizeLineCode(raw)
+        if (code == com.example.data.remote.GtfsScheduleIndex.OVALIGNE_LINE_CODE) return true
         if (code.isBlank() || code.length > 5) return false
         if (code.any { !it.isLetterOrDigit() }) return false
         return when {

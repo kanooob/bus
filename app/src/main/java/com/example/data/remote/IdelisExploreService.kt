@@ -375,6 +375,11 @@ class IdelisExploreService(
                                 if (!iconsMap.containsKey("COXITIS")) iconsMap["COXITIS"] = iconUrl
                             }
                         }
+                        if (GtfsScheduleIndex.isOvaligneLineCode(cleanCode)) {
+                            listOf("OVALIGNE", "OVALIG", "OVAL", "OVA", "OV").forEach { alias ->
+                                if (!iconsMap.containsKey(alias)) iconsMap[alias] = iconUrl
+                            }
+                        }
                     }
                 }
             }

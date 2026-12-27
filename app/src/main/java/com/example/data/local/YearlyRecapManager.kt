@@ -668,9 +668,11 @@ class YearlyRecapManager internal constructor(
             .removePrefix("CHRONOBUS ")
             .removePrefix("TEMPORIS ")
             .trim()
-        return when (clean) {
-            "FEBUS", "FÉBUS" -> "F"
-            "COX", "COXITIS", "NAVETTE", "NCV" -> "COXI"
+        return when {
+            clean == "FEBUS" || clean == "FÉBUS" -> "F"
+            clean == "COX" || clean == "COXITIS" || clean == "NAVETTE" || clean == "NCV" -> "COXI"
+            com.example.data.remote.GtfsScheduleIndex.isOvaligneLineCode(clean) ->
+                com.example.data.remote.GtfsScheduleIndex.OVALIGNE_LINE_CODE
             else -> clean
         }
     }
@@ -683,6 +685,8 @@ class YearlyRecapManager internal constructor(
             "T3" -> "2E7D32"
             "T4" -> "8E24AA"
             "5" -> "0097A7"
+            com.example.data.remote.GtfsScheduleIndex.OVALIGNE_LINE_CODE ->
+                com.example.data.remote.GtfsScheduleIndex.OVALIGNE_COLOR_HEX
             else -> "8C935D"
         }
     }

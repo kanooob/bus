@@ -220,6 +220,24 @@ class RouteStopsRepository(
                     "Pôle Bosquet", "République", "Les Halles", "Foirail", "Place de Verdun",
                     "Gramont", "Clemenceau", "Barthou - Beaumont", "Pôle Bosquet"
                 )
+            ),
+            "OVALIGNE" to mapOf(
+                "Stade du Hameau (Circuit A)" to listOf(
+                    "Facultés", "Saint-John Perse", "Catherine de Bourbon",
+                    "PAU Cité Multimédia", "Maison des Associations", "PAU Stades du Hameau"
+                ),
+                "Facultés (Circuit A)" to listOf(
+                    "PAU Stades du Hameau", "Maison des Associations", "PAU Cité Multimédia",
+                    "Catherine de Bourbon", "Saint-John Perse", "Facultés"
+                ),
+                "Stade du Hameau (Circuit B)" to listOf(
+                    "Place de Verdun", "Les Halles Médiathèque", "Pôle Bosquet",
+                    "St Jammes", "PAU Stades du Hameau"
+                ),
+                "Place de Verdun (Circuit B)" to listOf(
+                    "PAU Stades du Hameau", "St Jammes", "Pôle Bosquet",
+                    "Les Halles Médiathèque", "Place de Verdun"
+                )
             )
         )
     }
@@ -333,6 +351,7 @@ class RouteStopsRepository(
         val formattedLineLabel = when {
             cleanLineCode.equals("F", ignoreCase = true) -> "Fébus"
             cleanLineCode.equals("COXI", ignoreCase = true) -> "Coxitis"
+            GtfsScheduleIndex.isOvaligneLineCode(cleanLineCode) -> GtfsScheduleIndex.OVALIGNE_DISPLAY_NAME
             cleanLineCode.startsWith("T", ignoreCase = true) &&
                 cleanLineCode.length > 1 &&
                 cleanLineCode.drop(1).all { it.isDigit() } ->
@@ -538,9 +557,33 @@ class RouteStopsRepository(
         val servingsByStop = IdelisRepository.globalServingsByStopName
         val coordsByStopIndex = arrayOfNulls<Pair<Double, Double>>(chronologicalStops.size)
         val rawLineMatchCache = HashMap<String, Boolean>()
+        var normalizedServingsByKey: Map<String, List<StopServing>>? = null
         for (i in currentIdx..chronologicalStops.lastIndex) {
-            val canonLower = IdelisRepository.getCanonicalStopName(chronologicalStops[i]).lowercase(Locale.ROOT)
-            val servings = servingsByStop[canonLower] ?: continue
+            val stopName = chronologicalStops[i]
+            val canonLower = IdelisRepository.getCanonicalStopName(stopName).lowercase(Locale.ROOT)
+            val servings = servingsByStop[canonLower] ?: run {
+                val targetNorm = normalizeForStopMatch(stopName)
+                if (targetNorm.isBlank()) {
+                    null
+                } else {
+                    val normMap = normalizedServingsByKey ?: run {
+                        val built = HashMap<String, MutableList<StopServing>>(servingsByStop.size)
+                        for ((key, list) in servingsByStop) {
+                            val normKey = normalizeForStopMatch(key)
+                            if (normKey.isNotBlank()) {
+                                built.getOrPut(normKey) { ArrayList() }.addAll(list)
+                            }
+                        }
+                        normalizedServingsByKey = built
+                        built
+                    }
+                    normMap[targetNorm] ?: StopSearchMatcher.selectBestMatchingItem(
+                        targetStopName = stopName,
+                        items = servingsByStop.entries,
+                        nameSelector = { it.key }
+                    )?.value
+                }
+            } ?: continue
             var fallbackCoords: Pair<Double, Double>? = null
             for (s in servings) {
                 if (s.lat == 0.0 || s.lon == 0.0) continue
@@ -849,10 +892,19 @@ class RouteStopsRepository(
         if (lineServings.isEmpty()) return emptyMap()
 
         // Regrouper par sens normalisé pour fusionner d'éventuelles variations mineures d'intitulé
+        // (pour Ovaligne, préserver la variante éventuelle A/B afin de ne pas fusionner deux circuits vers le stade)
+        val isOvaligne = GtfsScheduleIndex.isOvaligneLineCode(lineCode)
         val grouped = lineServings.groupBy { s ->
             val cleanDir = stripQuaiSuffix(s.direction)
-            val normDir = IdelisRepository.normalizeDirection(cleanDir)
-            normDir.ifBlank { "sens_${s.sens}" }
+            val normDir = IdelisRepository.normalizeDirection(cleanDir).ifBlank { "sens_${s.sens}" }
+            if (isOvaligne) {
+                val rawVariant = GtfsScheduleIndex.buildLineCodeAliases(s.lineRef)
+                    .firstOrNull { it.startsWith("OVALIGNE_") }
+                    .orEmpty()
+                if (rawVariant.isNotBlank()) "$rawVariant|$normDir" else "${normDir}|sens_${s.sens}"
+            } else {
+                normDir
+            }
         }
         val result = LinkedHashMap<String, List<String>>()
         for ((_, servings) in grouped) {
@@ -1032,6 +1084,7 @@ class RouteStopsRepository(
         return when {
             noL == "F" || noL == "FÉBUS" || noL == "FEBUS" -> "F"
             noL == "COXI" || noL == "COX" || noL == "COXITIS" || noL == "NAVETTE" || noL == "NCV" -> "COXI"
+            GtfsScheduleIndex.isOvaligneLineCode(noL) -> GtfsScheduleIndex.OVALIGNE_LINE_CODE
             noL.all { it.isDigit() } -> noL.trimStart('0').ifEmpty { "0" }
             else -> noL
         }
