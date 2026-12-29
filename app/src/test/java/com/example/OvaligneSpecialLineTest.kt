@@ -153,7 +153,7 @@ class OvaligneSpecialLineTest {
     }
 
     @Test
-    fun `RouteStopsRepository shows Ovaligne route stops and estimates upcoming arrival times by distance`() {
+    fun `RouteStopsRepository shows Ovaligne route stops without inventing upcoming arrival times`() {
         GtfsScheduleIndex.resetForTesting()
         IdelisRepository.globalDownloadedStopsCache = emptyList()
         IdelisRepository.globalServingsByStopName = emptyMap()
@@ -187,24 +187,22 @@ class OvaligneSpecialLineTest {
         assertTrue("Expected Pôle Bosquet to be matched", currentIdx >= 0)
         assertEquals("14:20", fallbackDetail.stops[currentIdx].arrivalTimeFormatted)
 
-        // Sans coordonnées GPS en cache, repli standard à 2 min par arrêt (~HH:mm)
+        // Sans horaire réel ou théorique fourni, aucun horaire ~HH:mm ne doit être inventé pour les prochains arrêts
         val fallbackUpcoming = fallbackDetail.stops.drop(currentIdx + 1)
         assertTrue("Expected upcoming stops toward Stade du Hameau", fallbackUpcoming.isNotEmpty())
         assertTrue(
-            "Expected estimated ~HH:mm arrival times for Ovaligne fallback stops",
-            fallbackUpcoming.all { it.arrivalTimeFormatted?.startsWith("~") == true && !it.isArrivalRealTime }
+            "Expected no estimated arrival times for Ovaligne fallback stops",
+            fallbackUpcoming.all { it.arrivalTimeFormatted == null && !it.isArrivalRealTime }
         )
-        assertEquals("~14:22", fallbackUpcoming[0].arrivalTimeFormatted)
-        assertEquals("~14:24", fallbackUpcoming[1].arrivalTimeFormatted)
 
         // Vérifier que les vraies données OpenDataSoft sous alias ("OVALIG") sont exploitées en priorité
-        // et que l'estimation dépend de la distance réelle entre chaque arrêt
+        // sans inventer d'heures d'arrivée estimées (~HH:mm) par distance
         IdelisRepository.globalDownloadedStopsCache = listOf(
             StopServing(10, "Place de Verdun", "Verdun", "OVALIG", "Stade du Hameau", 1, "Pau", 43.3012, -0.3752),
             StopServing(11, "Pôle Bosquet", "Bosquet", "OVALIG", "Stade du Hameau", 1, "Pau", 43.2995, -0.3668),
-            StopServing(12, "Arrêt Spécial Test", null, "OVALIG", "Stade du Hameau", 1, "Pau", 43.3015, -0.3640), // ~317m -> ~1.36 min
-            StopServing(13, "Saint-Jammes", null, "OVALIG", "Stade du Hameau", 1, "Pau", 43.3060, -0.3350), // ~2.40 km -> ~7.31 min
-            StopServing(14, "PAU Stades du Hameau", "Hameau", "OVALIG", "Stade du Hameau", 1, "Pau", 43.3100, -0.3200) // ~1.29 km -> ~4.14 min
+            StopServing(12, "Arrêt Spécial Test", null, "OVALIG", "Stade du Hameau", 1, "Pau", 43.3015, -0.3640),
+            StopServing(13, "Saint-Jammes", null, "OVALIG", "Stade du Hameau", 1, "Pau", 43.3060, -0.3350),
+            StopServing(14, "PAU Stades du Hameau", "Hameau", "OVALIG", "Stade du Hameau", 1, "Pau", 43.3100, -0.3200)
         )
         IdelisRepository.globalServingsByStopName = IdelisRepository.globalDownloadedStopsCache
             .groupBy { IdelisRepository.getCanonicalStopName(it.stopName).lowercase() }
@@ -218,35 +216,53 @@ class OvaligneSpecialLineTest {
         val cacheCurrentIdx = cacheDetail.stops.indexOfFirst { it.isCurrentStop }
         val cacheUpcoming = cacheDetail.stops.drop(cacheCurrentIdx + 1)
         assertEquals(3, cacheUpcoming.size)
-        assertTrue(cacheUpcoming.all { it.arrivalTimeFormatted?.startsWith("~") == true && !it.isArrivalRealTime })
-        val minutes = cacheUpcoming.map { stop ->
-            GtfsScheduleIndex.parseTimeToMinutesOfDay(stop.arrivalTimeFormatted!!.removePrefix("~"))!!
+        assertTrue(cacheUpcoming.all { it.arrivalTimeFormatted == null && !it.isArrivalRealTime })
+
+        // Vérifier que les horaires réels/théoriques fournis par GTFS restent affichés pour Ovaligne
+        val targetCal = Calendar.getInstance(GtfsScheduleIndex.PARIS_TZ).apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.DECEMBER)
+            set(Calendar.DAY_OF_MONTH, 27)
         }
-        // ~1.4 min (~14:21), puis ~7.3 min (~14:29), puis ~4.1 min (~14:33)
-        assertTrue("Expected strictly increasing distance-based ETAs, got $minutes", minutes[0] < minutes[1] && minutes[1] < minutes[2])
-        assertTrue("Expected long hop to take more minutes than short hop, got $minutes", (minutes[1] - minutes[0]) > (minutes[0] - 860))
-
-        // Vérifier le matching normalisé des noms (ex: "St Jammes" dans la liste de secours -> "Saint-Jammes" servi par T2)
-        IdelisRepository.globalDownloadedStopsCache = listOf(
-            StopServing(20, "Pôle Bosquet", "Bosquet", "T2", "PAU Stades du Hameau", 1, "Pau", 43.2995, -0.3668),
-            StopServing(21, "Saint-Jammes", null, "T2", "PAU Stades du Hameau", 1, "Pau", 43.3060, -0.3350),
-            StopServing(22, "PAU Stades du Hameau", "Hameau", "T2", "PAU Stades du Hameau", 1, "Pau", 43.3100, -0.3200)
+        val zipBytes = buildGtfsZipBytes(
+            mapOf(
+                "routes.txt" to """
+                    route_id,route_short_name,route_long_name,route_color,route_text_color
+                    R_OV,OV,Ovaligne,005A2B,FFFFFF
+                """.trimIndent(),
+                "stops.txt" to """
+                    stop_id,stop_name
+                    S1,Place de Verdun
+                    S2,Pôle Bosquet
+                    S3,PAU Stades du Hameau
+                """.trimIndent(),
+                "calendar.txt" to """
+                    service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+                    SRV_MATCH,1,1,1,1,1,1,1,20260101,20261231
+                """.trimIndent(),
+                "trips.txt" to """
+                    route_id,service_id,trip_id,trip_headsign,direction_id
+                    R_OV,SRV_MATCH,TRIP_OV1,Stade du Hameau,0
+                """.trimIndent(),
+                "stop_times.txt" to """
+                    trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                    TRIP_OV1,14:15:00,14:15:00,S1,1
+                    TRIP_OV1,14:20:00,14:20:00,S2,2
+                    TRIP_OV1,14:32:00,14:32:00,S3,3
+                """.trimIndent()
+            )
         )
-        IdelisRepository.globalServingsByStopName = IdelisRepository.globalDownloadedStopsCache
-            .groupBy { IdelisRepository.getCanonicalStopName(it.stopName).lowercase() }
-
-        val staticWithNormalizedCoords = repo.getRouteDetail(
-            departure = liveDep.copy(destinationName = "Stade du Hameau (Circuit B)"),
+        assertNotNull(GtfsScheduleIndex.updateFromZipBytes(zipBytes, targetCal))
+        val gtfsDetail = repo.getRouteDetail(
+            departure = liveDep,
             currentStopName = "Pôle Bosquet",
             isTerminusAtTop = false
         )
-        val staticCurrentIdx = staticWithNormalizedCoords.stops.indexOfFirst { it.isCurrentStop }
-        val staticUpcoming = staticWithNormalizedCoords.stops.drop(staticCurrentIdx + 1)
-        assertTrue(staticUpcoming.all { it.arrivalTimeFormatted?.startsWith("~") == true })
-        val stJammesEta = staticUpcoming.first { it.stopName == "St Jammes" }.arrivalTimeFormatted!!
-        val stJammesMin = GtfsScheduleIndex.parseTimeToMinutesOfDay(stJammesEta.removePrefix("~"))!!
-        // Distance Pôle Bosquet -> Saint-Jammes (~2.68 km) donne ~8 min, bien plus que le repli 2 min
-        assertTrue("Expected normalized St Jammes coordinate lookup (> 4 min), got $stJammesEta", (stJammesMin - 860) > 4)
+        val gtfsUpcoming = gtfsDetail.stops.drop(gtfsDetail.stops.indexOfFirst { it.isCurrentStop } + 1)
+        assertEquals(1, gtfsUpcoming.size)
+        assertEquals("14:32", gtfsUpcoming[0].arrivalTimeFormatted)
+        assertTrue(gtfsUpcoming[0].isArrivalRealTime)
+        GtfsScheduleIndex.resetForTesting()
     }
 
     @Test

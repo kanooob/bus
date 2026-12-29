@@ -374,7 +374,9 @@ class RouteStopsRepository(
         val servingsByStop = IdelisRepository.globalServingsByStopName
         val lineAliases = GtfsScheduleIndex.buildLineCodeAliases(cleanLineCode).toSet()
         val sameLineCache = HashMap<String, Boolean>()
+        val isOvaligneLine = GtfsScheduleIndex.isOvaligneLineCode(cleanLineCode)
         val estimatedUpcomingMinutes: Map<Int, Int> = if (
+            !isOvaligneLine &&
             matchedTripSchedule == null &&
             currentIdx >= 0 &&
             expectedMinutesOfDay != null &&

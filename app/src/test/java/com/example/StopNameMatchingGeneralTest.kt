@@ -15,6 +15,7 @@ import com.example.data.repository.StopSearchMatcher
 import com.example.ui.viewmodel.TransitBoardViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,13 +146,12 @@ class StopNameMatchingGeneralTest {
     }
 
     @Test
-    fun `RouteStopsRepository reuses Lycee Saint John Perse GPS coordinates for Saint-John Perse ETA`() {
+    fun `RouteStopsRepository matches Saint-John Perse on Ovaligne without inventing upcoming ETA`() {
         GtfsScheduleIndex.resetForTesting()
         val servings = listOf(
             StopServing(1, "Facultés", "FAC", "T3", "Lescar", 1, "Pau", 43.3130, -0.3640),
             StopServing(2, "Lycée Saint John Perse", "STJOHNPERSE", "T4", "Lons", 1, "Pau", 43.3142, -0.3651),
             StopServing(3, "Catherine de Bourbon", "BOURBON", "F", "Hôpital", 1, "Pau", 43.3155, -0.3550),
-            // Distant (~2.6 km) pour distinguer nettement du repli par défaut 2 min
             StopServing(4, "PAU Cité Multimédia", "CITE", "T1", "Cité", 1, "Pau", 43.3190, -0.3300)
         )
         IdelisRepository.globalDownloadedStopsCache = servings
@@ -184,9 +184,7 @@ class StopNameMatchingGeneralTest {
         val sjpIdx = detail.stops.indexOfFirst { it.stopName == "Saint-John Perse" }
         assertTrue(sjpIdx >= 0)
         val catherine = detail.stops.first { it.stopName == "Catherine de Bourbon" }
-        assertNotNull(catherine.arrivalTimeFormatted)
-        assertTrue(catherine.arrivalTimeFormatted!!.startsWith("~"))
-        // Distance Lycée Saint John Perse -> Catherine de Bourbon (~830m) -> ~2.82 min (~15:03), différent du repli 2 min
-        assertEquals("~15:03", catherine.arrivalTimeFormatted)
+        assertNull(catherine.arrivalTimeFormatted)
+        assertFalse(catherine.isArrivalRealTime)
     }
 }
